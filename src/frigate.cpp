@@ -220,6 +220,7 @@ int ladeKameras(std::vector<Kamera>& kameras, String& fehler) {
   // Aus der großen Konfiguration nur das Nötige übernehmen
   JsonDocument filter;
   filter["cameras"]["*"]["enabled"] = true;
+  filter["cameras"]["*"]["enabled_in_config"] = true;
   filter["cameras"]["*"]["ffmpeg"]["inputs"][0]["path"] = true;
   filter["go2rtc"]["streams"] = true;
   JsonDocument doc;
@@ -231,8 +232,10 @@ int ladeKameras(std::vector<Kamera>& kameras, String& fehler) {
 
   kameras.clear();
   for (JsonPair p : doc["cameras"].as<JsonObject>()) {
-    if (!(p.value()["enabled"] | true)) continue;
+    bool an = p.value()["enabled"] | true;
+    if (!(p.value()["enabled_in_config"] | an)) continue;   // in der Konfiguration ganz abgeschaltet
     Kamera k;
+    k.an = an;
     k.name = p.key().c_str();
     // Letzter Eingang = kleiner Stream. Zeigt er auf go2rtc (127.0.0.1), steht dort die Kamera-IP
     JsonArray eingaenge = p.value()["ffmpeg"]["inputs"].as<JsonArray>();
@@ -248,9 +251,66 @@ int ladeKameras(std::vector<Kamera>& kameras, String& fehler) {
         k.ip = hostAus(quelle | "");
       }
     }
-    Serial.printf("Kamera %s: IP %s, Ton %s\n", k.name.c_str(), k.ip.c_str(), k.tonStream.c_str());
+    Serial.printf("Kamera %s: %s, IP %s, Ton %s\n", k.name.c_str(), k.an ? "an" : "aus", k.ip.c_str(), k.tonStream.c_str());
     kameras.push_back(k);
   }
+  return 200;
+}
+
+// Schickt einen Text über eine WebSocket-Verbindung (Clients müssen maskieren)
+static void sendeWs(Client& c, uint8_t art, const String& text) {
+  uint8_t kopf[8] = { (uint8_t)(0x80 | art) }, maske[4];
+  int k = 2;
+  size_t n = text.length();
+  if (n < 126) kopf[1] = 0x80 | n;
+  else { kopf[1] = 0x80 | 126; kopf[2] = n >> 8; kopf[3] = n & 0xFF; k = 4; }
+  esp_fill_random(maske, 4);
+  std::vector<uint8_t> paket(k + 4 + n);
+  memcpy(&paket[0], kopf, k);
+  memcpy(&paket[k], maske, 4);
+  for (size_t i = 0; i < n; i++) paket[k + 4 + i] = text[i] ^ maske[i % 4];
+  c.write(paket.data(), paket.size());
+}
+
+// Frigate schaltet Kameras nur über seine Live-Verbindung (/ws), nicht über normale Aufrufe
+int schalteKameras(const std::vector<Kamera>& kameras, bool an, String& fehler) {
+  WiFiClient plain;
+  WiFiClientSecure tls;
+  tls.setInsecure();
+  Client& c = https == 1 ? (Client&)tls : (Client&)plain;
+  c.setTimeout(5000);
+  if (!c.connect(serverIp.c_str(), zugang.frigatePort)) { fehler = "Keine Verbindung zu Frigate"; return -1; }
+  xSemaphoreTake(tokenSperre, portMAX_DELAY);
+  String t = token;
+  xSemaphoreGive(tokenSperre);
+  c.print("GET /ws HTTP/1.1\r\nHost: " + serverIp + ":" + String(zugang.frigatePort) +
+          "\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13"
+          "\r\nSec-WebSocket-Key: bTVzdGFjay1rYW1lcmEtMQ==\r\nCookie: frigate_token=" + t + "\r\n\r\n");
+  String zeile = c.readStringUntil('\n');             // "HTTP/1.1 101 Switching Protocols"
+  int code = zeile.substring(9, 12).toInt();
+  if (code != 101) {
+    fehler = code ? codeText(code) : String("Frigate antwortet nicht");
+    c.stop();
+    return code ? code : -1;
+  }
+  while (c.connected() && c.readStringUntil('\n').length() > 1) {}   // Rest des Kopfs
+
+  for (auto& k : kameras)
+    sendeWs(c, 1, "{\"topic\":\"" + k.name + "/enabled/set\",\"payload\":\"" + (an ? "ON" : "OFF") + "\"}");
+
+  // Frigate bestätigt jede Kamera mit ".../enabled/state"
+  static const char SUCHE[] = "/enabled/state";
+  size_t treffer = 0, passt = 0;
+  unsigned long start = millis();
+  while (treffer < kameras.size() && millis() - start < 3000 && c.connected()) {
+    if (!c.available()) { delay(5); continue; }
+    char z = c.read();
+    passt = z == SUCHE[passt] ? passt + 1 : z == SUCHE[0] ? 1 : 0;
+    if (!SUCHE[passt]) { treffer++; passt = 0; }
+  }
+  sendeWs(c, 8, "");
+  c.stop();
+  Serial.printf("Kameras %s: %u von %u bestätigt\n", an ? "ein" : "aus", (unsigned)treffer, (unsigned)kameras.size());
   return 200;
 }
 

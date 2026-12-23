@@ -9,6 +9,21 @@ Alle Geräte (M5Stack-1, M5Stack-2 …) bekommen dieses eine Programm.
 | Mitte | Einstellungen | OK |
 | rechts | nächste Kamera | weiter |
 
+**Alle Kameras ausschalten:** In der Kamera-Ansicht die mittlere Taste 2 Sekunden halten, bis der rote
+Kreis voll ist. Frigate nimmt dann nichts mehr auf und erkennt nichts mehr. Ein Druck auf die mittlere
+Taste schaltet alles wieder ein. Startet Frigate neu, sind die Kameras ebenfalls wieder an.
+
+## Strom sparen
+
+| Zeit ohne Tastendruck | was passiert |
+|---|---|
+| 1 Minute | Display wird dunkel |
+| 10 Sekunden später | Display aus, keine Bilder mehr laden, WLAN und Prozessor sparen Strom |
+| 5 Minuten später, nur auf Akku | Tiefschlaf, fast alles aus. Die mittlere Taste startet das Gerät |
+
+Der erste Tastendruck weckt nur das Display. Ist der Ton an, läuft er bei dunklem Display weiter.
+Im Tiefschlaf kommen keine Updates an, sie folgen nach dem Aufwecken. Die Zeiten stehen oben in `src/main.cpp`.
+
 ## Programm ändern
 
 1. In VS Code etwas ändern, z. B. `HELLIGKEIT` oder die Farben oben in `src/main.cpp`.

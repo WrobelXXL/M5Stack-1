@@ -11,10 +11,14 @@ namespace frigate {
     String name;
     String ip;          // Adresse der Kamera selbst, "" = unbekannt
     String tonStream;   // Stream-Name in go2rtc, "" = kein Ton möglich
+    bool an = true;     // false = in Frigate abgeschaltet (keine Aufnahme, keine Erkennung)
   };
   bool eingerichtet();                       // Benutzer + Passwort eingetragen?
   int  anmelden(String& fehler);             // HTTP-Code, 200 = ok
   int  ladeKameras(std::vector<Kamera>& kameras, String& fehler);
+  // Schaltet alle Kameras in Frigate ein oder aus. HTTP-Code, 200 = Befehle angenommen.
+  // Ob es geklappt hat, zeigt danach ladeKameras().
+  int  schalteKameras(const std::vector<Kamera>& kameras, bool an, String& fehler);
   // Lädt das aktuelle Bild einer Kamera als JPEG in den Puffer.
   // Gibt die Länge zurück (0 = Fehler, Details in code/fehler).
   // warten() wird während des Downloads aufgerufen (z. B. Tasten abfragen).

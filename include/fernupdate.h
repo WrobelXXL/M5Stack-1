@@ -8,5 +8,6 @@
 namespace fernupdate {
   // anzeige(prozent): 0 = es geht los (Speicher freigeben!), -1 = abgebrochen
   void begin(void (*anzeige)(int prozent));
+  bool bestaetigt();                 // läuft das Programm stabil? Vorher nicht neu starten
   void schritt();                    // regelmäßig in loop() aufrufen
 }

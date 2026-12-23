@@ -11,7 +11,7 @@ namespace ui {
 
   extern const Symbol ICON_LICHT_AN, ICON_LICHT_AUS, ICON_NACHT, ICON_TON_AN, ICON_TON_AUS,
                       ICON_ALARM, ICON_ZURUECK, ICON_LINKS, ICON_RECHTS, ICON_ZAHNRAD, ICON_OK,
-                      ICON_HAKEN_KLEIN, ICON_FEHLER_KLEIN, ICON_TON_KLEIN, ICON_BLITZ,
+                      ICON_HAKEN_KLEIN, ICON_FEHLER_KLEIN, ICON_TON_KLEIN, ICON_BLITZ, ICON_POWER, ICON_POWER_KLEIN, ICON_HAKEN,
                       ICON_WLAN, ICON_UPDATE, ICON_KAMERA, ICON_FEHLER;
   extern const Schrift SCHRIFT_TITEL, SCHRIFT_FETT, SCHRIFT_NORMAL, SCHRIFT_KLEIN;
 
@@ -25,10 +25,14 @@ namespace ui {
   bool begin();
   // Malt den Bereich neu. maler() zeichnet mit den Funktionen unten in Display-Koordinaten.
   void male(int x, int y, int b, int h, uint16_t hintergrund, void (*maler)());
+  // Wie male(), aber auf ein vorher ausgelesenes Stück Display (b*h Pixel) statt auf eine Farbe
+  void maleAuf(int x, int y, int b, int h, const uint16_t* bild, void (*maler)());
 
   void rund(float x, float y, float b, float h, float radius, uint16_t farbe);
   void kreis(float mx, float my, float radius, uint16_t farbe);
-  void symbol(const Symbol& s, int mx, int my, uint16_t farbe);
+  // Ringstück mit runden Enden. start/laenge in Umdrehungen, 0 = oben, im Uhrzeigersinn
+  void ring(float mx, float my, float radius, float breite, float start, float laenge, uint16_t farbe, float deckkraft = 1);
+  void symbol(const Symbol& s, int mx, int my, uint16_t farbe, float deckkraft = 1);
   int  textBreite(const Schrift& s, const String& t);
   // my = senkrechte Mitte der Großbuchstaben
   void text(const Schrift& s, const String& t, int x, int my, uint16_t farbe, Ausrichtung a = LINKS);

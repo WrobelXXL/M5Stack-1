@@ -18,6 +18,7 @@ ICONS = [  # Name im Code, Name bei MDI, Größe in Pixeln
     ('LINKS', 'chevron-left', 24), ('RECHTS', 'chevron-right', 24),
     ('ZAHNRAD', 'cog', 20), ('OK', 'check', 20),
     ('HAKEN_KLEIN', 'check-circle', 18), ('FEHLER_KLEIN', 'alert-circle', 18), ('TON_KLEIN', 'volume-high', 16), ('BLITZ', 'lightning-bolt', 12),
+    ('POWER', 'power', 32), ('POWER_KLEIN', 'power', 18), ('HAKEN', 'check', 32),
     ('WLAN', 'wifi', 32), ('UPDATE', 'cloud-download', 32), ('KAMERA', 'cctv', 32), ('FEHLER', 'alert', 32),
 ]
 SCHRIFTEN = [('TITEL', 600, 18), ('FETT', 600, 15), ('NORMAL', 500, 15), ('KLEIN', 500, 13)]

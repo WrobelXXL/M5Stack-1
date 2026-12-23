@@ -37,13 +37,26 @@ static bool gleich(const String& a, const String& b) {   // immer gleich lange D
   return u == 0;
 }
 
+// Warum das Gerät zuletzt gestartet ist, hilft bei der Fehlersuche
+static const char* startgrund() {
+  switch (esp_reset_reason()) {
+    case ESP_RST_POWERON:   return "eingeschaltet";
+    case ESP_RST_BROWNOUT:  return "Unterspannung";
+    case ESP_RST_SW:        return "Neustart";
+    case ESP_RST_DEEPSLEEP: return "aufgeweckt";
+    case ESP_RST_PANIC: case ESP_RST_INT_WDT: case ESP_RST_TASK_WDT: case ESP_RST_WDT: return "Absturz";
+    default:                return "unbekannt";
+  }
+}
+
 static void version() {
   uint8_t z[16];
   esp_fill_random(z, sizeof z);
   einmal = hex(z, sizeof z);
   server.send(200, "application/json",
     "{\"name\":\"" + zugang.geraetName + "\",\"version\":\"" FIRMWARE_VERSION "\",\"gebaut\":" + FIRMWARE_ZEIT +
-    ",\"bereit\":" + (zugang.updatePasswort.length() ? "true" : "false") + ",\"einmal\":\"" + einmal + "\"}");
+    ",\"bereit\":" + (zugang.updatePasswort.length() ? "true" : "false") + ",\"startgrund\":\"" + startgrund() + "\",\"laeuft\":" + String(millis() / 1000) +
+    ",\"einmal\":\"" + einmal + "\"}");
 }
 
 static bool erlaubt() {
@@ -123,23 +136,26 @@ void begin(void (*a)(int)) {
 #ifdef TEST_PASSWORT
   zugang.updatePasswort = TEST_PASSWORT;   // nur in der Testversion, wird nicht gespeichert
 #endif
-  Serial.println("Version " FIRMWARE_VERSION);
+  Serial.printf("Version " FIRMWARE_VERSION ", Startgrund: %s\n", startgrund());
   static const char* kopf[] = { "X-Signatur", "X-Sha256" };
   server.collectHeaders(kopf, 2);
   server.on("/version", HTTP_GET, version);
   server.on("/update", HTTP_POST, antwort, daten);
 }
 
+static bool gut = false;
+bool bestaetigt() { return gut; }
+
 void schritt() {
-  static bool gestartet = false, bestaetigt = false;
+  static bool gestartet = false;
   if (WiFi.status() != WL_CONNECTED) return;
   if (!gestartet) {
     server.begin();
     gestartet = true;
     Serial.printf("%s hat die Adresse %s\n", zugang.geraetName.c_str(), WiFi.localIP().toString().c_str());
   }
-  if (!bestaetigt && millis() > 30000) {
-    bestaetigt = true;
+  if (!gut && millis() > 30000) {
+    gut = true;
     esp_ota_mark_app_valid_cancel_rollback();
   }
   server.handleClient();

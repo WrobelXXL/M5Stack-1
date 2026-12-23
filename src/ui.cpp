@@ -22,8 +22,8 @@ static inline void pixel(int x, int y, uint16_t farbe, int deckkraft) {
   if (deckkraft >= 255) { p = __builtin_bswap16(farbe); return; }
   // 32 Stufen: so laufen die Nachkommastellen von Rot nicht in Blau hinein
   uint32_t alt = __builtin_bswap16(p), w = (deckkraft + 4) >> 3;
-  uint32_t rb = (((alt & 0xF81F) * (32 - w) + (farbe & 0xF81F) * w) >> 5) & 0xF81F;
-  uint32_t g = (((alt & 0x07E0) * (32 - w) + (farbe & 0x07E0) * w) >> 5) & 0x07E0;
+  uint32_t rb = (((alt & 0xF81F) * (32 - w) + (farbe & 0xF81F) * w + 0x8010) >> 5) & 0xF81F;
+  uint32_t g = (((alt & 0x07E0) * (32 - w) + (farbe & 0x07E0) * w + 0x0200) >> 5) & 0x07E0;
   p = __builtin_bswap16(rb | g);
 }
 
@@ -33,7 +33,7 @@ bool begin() {
   return puffer;
 }
 
-void male(int x, int y, int b, int h, uint16_t hintergrund, void (*maler)()) {
+static void maleBereich(int x, int y, int b, int h, uint16_t hintergrund, const uint16_t* bild, void (*maler)()) {
   if (!puffer) return;
   x0 = max(x, 0); x1 = min(x + b, (int)M5.Display.width());
   int ende = min(y + h, (int)M5.Display.height());
@@ -41,13 +41,26 @@ void male(int x, int y, int b, int h, uint16_t hintergrund, void (*maler)()) {
   M5.Display.setClipRect(x0, y, x1 - x0, ende - y);
   for (obenY = max(y, 0); obenY < ende; obenY += STREIFEN_H) {
     y0 = obenY; y1 = min(obenY + STREIFEN_H, ende);
-    streifen.fillScreen(hintergrund);
+    if (bild) {
+      for (int z = y0; z < y1; z++)
+        memcpy(puffer + (z - y0) * M5.Display.width() + x0, bild + (z - y) * b, (x1 - x0) * 2);
+    } else {
+      streifen.fillScreen(hintergrund);
+    }
     maler();
     streifen.pushSprite(0, obenY);
     M5.Display.waitDMA();   // Übertragung läuft im Hintergrund: erst danach neu malen
   }
   M5.Display.clearClipRect();
   M5.Display.endWrite();
+}
+
+void male(int x, int y, int b, int h, uint16_t hintergrund, void (*maler)()) {
+  maleBereich(x, y, b, h, hintergrund, nullptr, maler);
+}
+
+void maleAuf(int x, int y, int b, int h, const uint16_t* bild, void (*maler)()) {
+  maleBereich(x, y, b, h, 0, bild, maler);
 }
 
 void rund(float x, float y, float b, float h, float r, uint16_t farbe) {
@@ -67,14 +80,46 @@ void rund(float x, float y, float b, float h, float r, uint16_t farbe) {
 
 void kreis(float mx, float my, float r, uint16_t farbe) { rund(mx - r, my - r, 2 * r, 2 * r, r, farbe); }
 
-static void maske(const uint8_t* d, int b, int h, int x, int y, uint16_t farbe) {
-  if (x >= x1 || y >= y1 || x + b <= x0 || y + h <= y0) return;
-  for (int j = max(0, y0 - y); j < h && y + j < y1; j++)
-    for (int i = 0; i < b; i++) pixel(x + i, y + j, farbe, d[j * b + i]);
+void ring(float mx, float my, float r, float breite, float start, float laenge, uint16_t farbe, float deckkraft) {
+  if (r < 1 || breite <= 0 || laenge <= 0) return;
+  const int voll = deckkraft * 255;
+  const float halb = min(breite / 2, r), mitte = r - halb, innen = r - 2 * halb;
+  const bool ganz = laenge >= 0.999f;
+  const float wa = start * 2 * PI, we = (start + laenge) * 2 * PI;
+  const float ax = mx + sinf(wa) * mitte, ay = my - cosf(wa) * mitte;   // Mittelpunkte der runden Enden
+  const float ex = mx + sinf(we) * mitte, ey = my - cosf(we) * mitte;
+  const float sa = sinf(wa), ca = cosf(wa), se = sinf(we), ce = cosf(we);
+  const float aussen2 = (r + 1) * (r + 1), innen2 = innen > 1 ? (innen - 1) * (innen - 1) : 0;
+  for (int py = max((int)(my - r) - 1, y0); py < min((int)ceilf(my + r) + 1, y1); py++) {
+    float dy = py + 0.5f - my;
+    for (int px = max((int)(mx - r) - 1, x0); px < min((int)ceilf(mx + r) + 1, x1); px++) {
+      float dx = px + 0.5f - mx, q = dx * dx + dy * dy;
+      if (q > aussen2 || q < innen2) continue;
+      float abstand = fabsf(sqrtf(q) - mitte);          // von der Mittellinie des Rings
+      if (!ganz) {
+        // Vorzeichen statt Winkelfunktionen, das ist auf dem ESP32 um ein Vielfaches schneller
+        bool nachStart = sa * dy + ca * dx >= 0, vorEnde = se * dy + ce * dx <= 0;
+        if (laenge <= 0.5f ? !(nachStart && vorEnde) : !(nachStart || vorEnde)) {   // nur noch die runden Enden
+          float a1 = px + 0.5f - ax, a2 = py + 0.5f - ay, e1 = px + 0.5f - ex, e2 = py + 0.5f - ey;
+          float n = min(a1 * a1 + a2 * a2, e1 * e1 + e2 * e2);
+          if (n > (halb + 1) * (halb + 1)) continue;
+          abstand = sqrtf(n);
+        }
+      }
+      float d = halb - abstand + 0.5f;
+      if (d > 0) pixel(px, py, farbe, d >= 1 ? voll : (int)(d * voll));
+    }
+  }
 }
 
-void symbol(const Symbol& s, int mx, int my, uint16_t farbe) {
-  maske(s.deckkraft, s.b, s.h, mx - s.b / 2, my - s.h / 2, farbe);
+static void maske(const uint8_t* d, int b, int h, int x, int y, uint16_t farbe, int staerke = 256) {
+  if (x >= x1 || y >= y1 || x + b <= x0 || y + h <= y0) return;
+  for (int j = max(0, y0 - y); j < h && y + j < y1; j++)
+    for (int i = 0; i < b; i++) pixel(x + i, y + j, farbe, d[j * b + i] * staerke >> 8);
+}
+
+void symbol(const Symbol& s, int mx, int my, uint16_t farbe, float deckkraft) {
+  maske(s.deckkraft, s.b, s.h, mx - s.b / 2, my - s.h / 2, farbe, constrain(deckkraft, 0.0f, 1.0f) * 256);
 }
 
 // Nächstes Zeichen aus UTF-8 lesen (reicht für alle Zeichen der Schrift)
