@@ -1,5 +1,8 @@
 #include "zugang.h"
 #include <Preferences.h>
+#if __has_include("geraet_daten.h")
+#include "geraet_daten.h"
+#endif
 #if __has_include("wifi_daten.h")
 #include "wifi_daten.h"
 #endif
@@ -13,6 +16,9 @@
 #include "update_daten.h"
 #endif
 
+#ifndef GERAET_NAME
+#define GERAET_NAME ""
+#endif
 #ifndef WLAN_SSID
 #define WLAN_SSID ""
 #define WLAN_PASSWORT ""
@@ -44,6 +50,8 @@ static void hole(Preferences& p, const char* name, const char* neu, String& ziel
 void ladeZugang() {
   Preferences p;
   p.begin("zugang", false);
+  hole(p, "name", GERAET_NAME, zugang.geraetName);
+  if (!zugang.geraetName.length()) zugang.geraetName = "M5Stack";
   hole(p, "wlan", WLAN_SSID, zugang.wlanName);
   hole(p, "wlanpw", WLAN_PASSWORT, zugang.wlanPasswort);
   hole(p, "frihost", FRIGATE_HOST, zugang.frigateHost);

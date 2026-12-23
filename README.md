@@ -1,6 +1,7 @@
-# M5Stack-1 – Kameramonitor
+# Kameramonitor für M5Stack
 
 Zeigt die Kameras eines Frigate-Servers auf einem M5Stack Basic v2.7.
+Alle Geräte (M5Stack-1, M5Stack-2 …) bekommen dieses eine Programm.
 
 | Taste | Kamera-Ansicht | Einstellungen |
 |---|---|---|
@@ -13,7 +14,7 @@ Zeigt die Kameras eines Frigate-Servers auf einem M5Stack Basic v2.7.
 1. In VS Code etwas ändern, z. B. `HELLIGKEIT` oder die Farben oben in `src/main.cpp`.
 2. Auf `main` hochladen (commit + push).
 3. GitHub baut das Programm, der [Verteiler](https://github.com/WrobelXXL/M5Stack-deploy)
-   auf dem Raspi spielt es über WLAN auf. Der M5Stack zeigt dabei „Update wird installiert“.
+   auf dem Raspi spielt es über WLAN auf alle Geräte auf. Sie zeigen dabei „Update wird installiert“.
 
 Stürzt eine neue Version in den ersten 30 Sekunden ab, startet der M5Stack wieder die alte.
 
@@ -30,11 +31,11 @@ M5Stack. Dorthin kommen sie beim ersten Aufspielen per USB:
 
 Genauso geht es, wenn sich später ein Passwort ändert.
 
-## Weiteres Gerät (M5Stack-2 …)
+## Weiteres Gerät
 
-1. Neues Repo `M5Stack-2` mit diesem Inhalt anlegen und in `include/geraet.h` den Namen ändern.
-2. Zugangsdaten ausfüllen und einmal per USB aufspielen (siehe oben).
-3. Das Gerät im Repo `M5Stack-deploy` in `geraete.json` eintragen.
+1. In `include/geraet_daten.h` den Namen auf `M5Stack-2` ändern und einmal per USB aufspielen.
+   Der Name wird wie die Zugangsdaten im Gerät gespeichert.
+2. Das Gerät im Repo `M5Stack-deploy` eintragen (siehe dort).
 
 ## Aufbau
 

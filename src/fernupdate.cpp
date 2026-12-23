@@ -5,7 +5,6 @@
 #include <esp_ota_ops.h>
 #include <SHA2Builder.h>
 #include <HMACBuilder.h>
-#include "geraet.h"
 #include "version_auto.h"
 #include "zugang.h"
 
@@ -43,7 +42,7 @@ static void version() {
   esp_fill_random(z, sizeof z);
   einmal = hex(z, sizeof z);
   server.send(200, "application/json",
-    String("{\"name\":\"" GERAET_NAME "\",\"version\":\"" FIRMWARE_VERSION "\",\"gebaut\":") + FIRMWARE_ZEIT +
+    "{\"name\":\"" + zugang.geraetName + "\",\"version\":\"" FIRMWARE_VERSION "\",\"gebaut\":" + FIRMWARE_ZEIT +
     ",\"bereit\":" + (zugang.updatePasswort.length() ? "true" : "false") + ",\"einmal\":\"" + einmal + "\"}");
 }
 
@@ -137,7 +136,7 @@ void schritt() {
   if (!gestartet) {
     server.begin();
     gestartet = true;
-    Serial.printf(GERAET_NAME " hat die Adresse %s\n", WiFi.localIP().toString().c_str());
+    Serial.printf("%s hat die Adresse %s\n", zugang.geraetName.c_str(), WiFi.localIP().toString().c_str());
   }
   if (!bestaetigt && millis() > 30000) {
     bestaetigt = true;

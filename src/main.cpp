@@ -15,7 +15,6 @@
 #include "frigate.h"
 #include "reolink.h"
 #include "ton.h"
-#include "geraet.h"
 #include "fernupdate.h"
 #include "ui.h"
 
@@ -68,6 +67,31 @@ frigate::Kamera& kamera() { return kameras[kameraIndex]; }
 KameraZustand& zustand() { return zustaende[kameraIndex]; }
 
 const String& kameraName() { return kamera().name; }   // so heißt sie in Frigate
+
+#ifdef TESTFOTO
+int testAkku = -1;                   // Testversion: vorgegebener Akkustand, +1000 = lädt
+#endif
+
+// ---------- Akku ----------
+
+int akku = -1;                       // 0, 25, 50, 75 oder 100 (feiner misst der Chip nicht), -1 = unbekannt
+bool akkuLaedt = false;
+
+// Akku mit Prozentzahl, rechtsbündig. Gibt zurück, wo links davon Platz ist
+int maleAkku(int rechts, int my) {
+  if (akku < 0) return rechts;
+  uint16_t farbe = akkuLaedt ? F_TON : akku == 0 ? F_ALARM : akku == 25 ? F_LICHT : F_TEXT;
+  const uint16_t rand = ui::mische(F_HINTERGRUND, F_NEBEN, 0.75f);
+  const int x = rechts - 28;
+  ui::rund(x, my - 7, 25, 14, 4, rand);
+  ui::rund(x + 1, my - 6, 23, 12, 3, F_HINTERGRUND);
+  ui::rund(x + 2, my - 5, max(4, 21 * akku / 100), 10, 2, farbe);
+  ui::rund(x + 26, my - 2, 2, 4, 1, rand);
+  if (akkuLaedt) ui::symbol(ui::ICON_BLITZ, x + 13, my, F_TEXT);
+  String t = akku == 0 ? String("< 25 %") : String(akku) + " %";
+  ui::text(ui::SCHRIFT_KLEIN, t, x - 5, my, F_TEXT, ui::RECHTS);
+  return x - 5 - ui::textBreite(ui::SCHRIFT_KLEIN, t);
+}
 
 // ---------- Fußleiste mit Tastensymbolen und Kurzmeldungen ----------
 
@@ -273,7 +297,8 @@ void maleKopf() {
   uint16_t farbe = ui::mische(F_NEBEN, F_TEXT, f);
   ui::symbol(ui::ICON_ZURUECK, 25, 19, farbe);
   ui::text(ui::SCHRIFT_KLEIN, "Zurück", 40, 19, farbe);
-  ui::text(ui::SCHRIFT_NORMAL, kameraName(), 310, 19, F_TEXT, ui::RECHTS);
+  int rechts = maleAkku(310, 19);
+  ui::text(ui::SCHRIFT_NORMAL, kameraName(), akku < 0 ? rechts : rechts - 14, 19, F_TEXT, ui::RECHTS);
 }
 
 int maleK;                           // welche Karte maleKarte() zeichnen soll
@@ -443,21 +468,44 @@ void einstellungenSchritt() {
 String kopfFehler;                   // z. B. "Keine Verbindung"
 
 void maleKameraKopf() {
+  int rechts = maleAkku(310, 14);
+  if (akku >= 0) rechts -= 14;
   if (!kamerasGeladen) return;
   ui::text(ui::SCHRIFT_NORMAL, kameraName(), 10, 14, F_TEXT);
   if (tonAn) ui::symbol(ui::ICON_TON_KLEIN, 10 + ui::textBreite(ui::SCHRIFT_NORMAL, kameraName()) + 16, 14, F_TON);
   if (kopfFehler.length()) {
-    ui::text(ui::SCHRIFT_KLEIN, kopfFehler, 310, 14, F_LICHT, ui::RECHTS);
+    ui::text(ui::SCHRIFT_KLEIN, kopfFehler, rechts, 14, F_LICHT, ui::RECHTS);
     return;
   }
   int n = kameras.size();            // ein Punkt pro Kamera
   for (int i = 0; i < n; i++) {
     bool hier = i == kameraIndex;
-    ui::kreis(306 - (n - 1 - i) * 12, 14, hier ? 3.5f : 2.5f, hier ? F_TEXT : ui::mische(F_FLAECHE, F_NEBEN, 0.3f));
+    ui::kreis(rechts - 4 - (n - 1 - i) * 12, 14, hier ? 3.5f : 2.5f, hier ? F_TEXT : ui::mische(F_FLAECHE, F_NEBEN, 0.3f));
   }
 }
 
 void zeichneKameraKopf() { ui::male(0, 0, 320, BILD_Y, F_HINTERGRUND, maleKameraKopf); }
+
+void pruefeAkku() {
+  static unsigned long zuletzt = 0;
+  static int vorher = -2;
+  if (zuletzt && millis() - zuletzt < 2000) return;
+  zuletzt = millis();
+  int stand = M5.Power.getBatteryLevel();
+  bool laedt = M5.Power.isCharging() == m5::Power_Class::is_charging;
+#ifdef TESTFOTO
+  if (testAkku >= 0) { stand = testAkku % 1000; laedt = testAkku >= 1000; }
+#endif
+  int jetzt = stand + (laedt ? 1000 : 0);
+  bool stabil = jetzt == vorher || vorher == -2;   // einzelne Ausreißer nicht anzeigen
+  vorher = jetzt;
+  if (!stabil || stand < 0 || (stand == akku && laedt == akkuLaedt)) return;
+  akku = stand;
+  akkuLaedt = laedt;
+  Serial.printf("Akku: %d %%%s\n", akku, akkuLaedt ? ", lädt" : "");
+  if (ansicht == KAMERA) zeichneKameraKopf();
+  else ui::male(0, 0, 320, 38, F_HINTERGRUND, maleKopf);
+}
 
 struct { const ui::Symbol* icon; String titel, text; bool laedt; } seite;
 
@@ -677,7 +725,7 @@ void setup() {
   holeJpgPuffer();
   xTaskCreatePinnedToCore(steuerTask, "steuer", 10240, nullptr, 1, &steuerTaskHandle, 0);
   if (zugang.wlanName.length()) {
-    WiFi.setHostname(GERAET_NAME);
+    WiFi.setHostname(zugang.geraetName.c_str());
     WiFi.mode(WIFI_STA);
     WiFi.setSleep(false);            // flüssigere Bilder und Ton
     WiFi.begin(zugang.wlanName.c_str(), zugang.wlanPasswort.c_str());
@@ -692,6 +740,8 @@ void loop() {
     char ch = Serial.read();
 #ifdef TESTFOTO
     if (ch == 'S') testfoto();
+    if (ch >= '0' && ch <= '4') testAkku = (ch - '0') * 25;
+    if (ch == 'L') testAkku += 1000;
     if (ch == 'X') abort();          // Absturz, um den Rückfall nach einem Update zu testen
 #endif
     if (ch == 'A') tasteA = true;
@@ -699,6 +749,7 @@ void loop() {
     if (ch == 'C') tasteC = true;
   }
   fernupdate::schritt();
+  pruefeAkku();
   steuerSchritt();
   if (toastText.length() && (long)(millis() - toastBis) > 0) toastWeg();
   if (ansicht == KAMERA) kameraSchritt();
