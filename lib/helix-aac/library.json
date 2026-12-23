@@ -1,0 +1,6 @@
+{
+  "name": "helix-aac",
+  "version": "0.9.5",
+  "description": "Nur der AAC-Teil von https://github.com/pschatzmann/arduino-libhelix (Commit 1c98fa0), ohne SBR",
+  "build": { "flags": ["-DHELIX_OHNE_SBR", "-w"] }
+}

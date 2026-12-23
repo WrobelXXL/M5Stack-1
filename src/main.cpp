@@ -1,0 +1,707 @@
+// Frigate-Kameramonitor für M5Stack Basic v2.7
+//
+// Kamera-Ansicht: links = vorherige   Mitte = Einstellungen   rechts = nächste Kamera
+// Einstellungen:  links/rechts = wählen   Mitte = OK
+//
+// Aufbau: ui = Zeichnen, frigate = Bilder, ton = Live-Ton, reolink = Licht/Nachtsicht/Alarm,
+//         zugang = gespeicherte Zugangsdaten, fernupdate = neue Programme über WLAN
+// Zum Testen per USB: "A", "B", "C" simulieren die Tasten.
+#include <M5Unified.h>
+#include <WiFi.h>
+#include <esp_rom_crc.h>
+#include <atomic>
+#include <vector>
+#include "zugang.h"
+#include "frigate.h"
+#include "reolink.h"
+#include "ton.h"
+#include "geraet.h"
+#include "fernupdate.h"
+#include "ui.h"
+
+// ---------- Einstellungen zum Anpassen ----------
+
+const uint8_t HELLIGKEIT = 130;      // 0-255
+const uint8_t LAUTSTAERKE = 200;     // 0-255, Ton der Kameras
+
+constexpr uint16_t F_HINTERGRUND = ui::rgb(0x0A0D12);
+constexpr uint16_t F_KARTE       = ui::rgb(0x181D26);
+constexpr uint16_t F_KARTE_FOKUS = ui::rgb(0x232C3B);
+constexpr uint16_t F_FLAECHE     = ui::rgb(0x2C3544);   // Icon-Kreis, Schalter aus
+constexpr uint16_t F_TEXT        = ui::rgb(0xF2F5F9);
+constexpr uint16_t F_NEBEN       = ui::rgb(0x8D98A9);
+constexpr uint16_t F_AKZENT      = ui::rgb(0x4C9AFF);
+constexpr uint16_t F_LICHT       = ui::rgb(0xFFC53D);
+constexpr uint16_t F_NACHT       = ui::rgb(0x9B8CFF);
+constexpr uint16_t F_TON         = ui::rgb(0x34D399);
+constexpr uint16_t F_ALARM       = ui::rgb(0xFF5A5F);
+
+const int BILD_Y = 28, BILD_H = 180, FUSS_Y = 208;
+const unsigned long BILD_ABSTAND_MS = 30;   // Pause zwischen zwei Abfragen
+const size_t JPG_MAX = 32 * 1024, JPG_MIN = 12 * 1024;   // Bildpuffer; ein Bild hat etwa 5 KB
+const unsigned long ALARM_FRIST_MS = 4000;  // so lange gilt der erste Druck
+
+// ---------- Zustand ----------
+
+enum Ansicht { KAMERA, EINSTELLUNGEN };
+Ansicht ansicht = KAMERA;
+
+// Tastendrücke werden gesammelt, damit sie auch während eines Downloads zählen
+bool tasteA = false, tasteB = false, tasteC = false;
+
+struct KameraZustand {               // zuletzt bekannter Zustand, -1 = unbekannt
+  int licht = -1, nacht = -1, mikrofon = -1;
+  bool laden = true;                 // soll (neu) abgefragt werden
+  bool fehler = false;
+};
+std::vector<frigate::Kamera> kameras;
+std::vector<KameraZustand> zustaende;
+int kameraIndex = 0;
+
+uint8_t* jpgPuffer = nullptr;
+size_t jpgGroesse = 0;
+bool angemeldet = false, kamerasGeladen = false;
+unsigned long naechsterVersuch = 0, letztesBild = 0;
+bool tonAn = false;                  // nach dem Einschalten immer aus
+
+frigate::Kamera& kamera() { return kameras[kameraIndex]; }
+KameraZustand& zustand() { return zustaende[kameraIndex]; }
+
+const String& kameraName() { return kamera().name; }   // so heißt sie in Frigate
+
+// ---------- Fußleiste mit Tastensymbolen und Kurzmeldungen ----------
+
+String toastText;
+bool toastFehler = false;
+unsigned long toastBis = 0;
+
+void maleFuss() {
+  if (toastText.length()) {
+    int b = ui::textBreite(ui::SCHRIFT_KLEIN, toastText) + 44;
+    int x = (320 - b) / 2;
+    ui::rund(x, FUSS_Y + 1, b, 28, 14, F_KARTE_FOKUS);
+    ui::symbol(toastFehler ? ui::ICON_FEHLER_KLEIN : ui::ICON_HAKEN_KLEIN, x + 17, FUSS_Y + 15,
+               toastFehler ? F_LICHT : F_TON);
+    ui::text(ui::SCHRIFT_KLEIN, toastText, x + 32, FUSS_Y + 15, F_TEXT);
+    return;
+  }
+  ui::symbol(ui::ICON_LINKS, 68, FUSS_Y + 16, F_TEXT);
+  ui::symbol(ansicht == KAMERA ? ui::ICON_ZAHNRAD : ui::ICON_OK, 160, FUSS_Y + 16, F_TEXT);
+  ui::symbol(ui::ICON_RECHTS, 252, FUSS_Y + 16, F_TEXT);
+}
+
+void zeichneFuss() { ui::male(0, FUSS_Y, 320, 32, F_HINTERGRUND, maleFuss); }
+
+void toast(const String& t, bool fehler) {
+  toastText = t;
+  toastFehler = fehler;
+  toastBis = millis() + 3000;
+  zeichneFuss();
+  Serial.printf("Meldung: %s\n", t.c_str());
+}
+
+void toastWeg() {
+  if (!toastText.length()) return;
+  toastText = "";
+  zeichneFuss();
+}
+
+// ---------- Kamera-Befehle im Hintergrund ----------
+
+enum Befehl { B_STATUS, B_LICHT, B_NACHT, B_ALARM, B_ABMELDEN };
+
+struct Auftrag {
+  Befehl befehl;
+  String ip;
+  int wert = 0;
+  bool ok = false;                   // ab hier das Ergebnis
+  int licht = -1, nacht = -1, mikrofon = -1;
+  String fehler;
+};
+// Gehört dem Steuer-Task, solange "beschaeftigt" gesetzt ist, sonst der loop()
+Auftrag auftrag;
+std::atomic<bool> beschaeftigt{false};
+bool ergebnisOffen = false;
+bool sitzungOffen = false;
+TaskHandle_t steuerTaskHandle = nullptr;
+
+// Was der Benutzer eingestellt haben will. Wird sofort angezeigt und dann gesendet.
+struct Wunsch { bool offen = false; String ip; int wert = 0; };
+Wunsch wunsch[B_ABMELDEN];
+
+void steuerTask(void*) {
+  for (;;) {
+    ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+    Auftrag& a = auftrag;
+    bool an;
+    reolink::Nachtsicht n;
+    String egal;
+    switch (a.befehl) {
+      case B_STATUS:
+        if (reolink::liesLicht(a.ip, an, a.fehler)) { a.licht = an; a.ok = true; }
+        if (reolink::liesNachtsicht(a.ip, n, a.fehler)) { a.nacht = n; a.ok = true; }
+        if (a.ok && reolink::liesMikrofon(a.ip, an, egal)) a.mikrofon = an;
+        break;
+      case B_LICHT:
+        a.ok = reolink::setzeLicht(a.ip, a.wert, a.fehler);
+        // Die Kamera meldet den neuen Zustand erst nach kurzer Zeit
+        for (int i = 0; i < 10; i++) {
+          if (!reolink::liesLicht(a.ip, an, a.ok ? a.fehler : egal)) break;
+          a.licht = an;
+          if (!a.ok || a.licht == a.wert) break;
+          vTaskDelay(pdMS_TO_TICKS(300));
+        }
+        if (a.ok && a.licht >= 0 && a.licht != a.wert) a.fehler = "Kamera hat nicht umgeschaltet";
+        break;
+      case B_NACHT:
+        a.ok = reolink::setzeNachtsicht(a.ip, (reolink::Nachtsicht)a.wert, a.fehler);
+        if (reolink::liesNachtsicht(a.ip, n, a.ok ? a.fehler : egal)) a.nacht = n;
+        break;
+      case B_ALARM:
+        a.ok = reolink::alarm(a.ip, a.fehler);
+        break;
+      case B_ABMELDEN:
+        reolink::abmelden();
+        a.ok = true;
+        break;
+    }
+    beschaeftigt = false;
+  }
+}
+
+void starteBefehl(Befehl b, const String& ip, int wert = 0) {
+  auftrag = Auftrag();
+  auftrag.befehl = b;
+  auftrag.ip = ip;
+  auftrag.wert = wert;
+  ergebnisOffen = true;
+  sitzungOffen = b != B_ABMELDEN;
+  beschaeftigt = true;
+  xTaskNotifyGive(steuerTaskHandle);
+}
+
+bool wirdGesendet(Befehl b) {        // für die gerade gewählte Kamera
+  return (wunsch[b].offen && wunsch[b].ip == kamera().ip)
+      || (ergebnisOffen && auftrag.befehl == b && auftrag.ip == kamera().ip);
+}
+
+bool steuerungFertig() {             // nichts mehr zu tun und Verbindung geschlossen?
+  if (ergebnisOffen || sitzungOffen) return false;
+  for (auto& w : wunsch) if (w.offen) return false;
+  return true;
+}
+
+void uebernehmeErgebnis() {
+  const Auftrag& a = auftrag;
+  if (a.befehl == B_ABMELDEN) return;
+  Serial.printf("Befehl %d %s: ok=%d licht=%d nacht=%d mikrofon=%d %s\n", a.befehl, a.ip.c_str(),
+                a.ok, a.licht, a.nacht, a.mikrofon, a.fehler.c_str());
+  for (size_t i = 0; i < kameras.size(); i++) {
+    if (kameras[i].ip != a.ip) continue;
+    KameraZustand& z = zustaende[i];
+    if (a.licht >= 0) z.licht = a.licht;
+    if (a.nacht >= 0) z.nacht = a.nacht;
+    if (a.mikrofon >= 0) z.mikrofon = a.mikrofon;
+    if (a.befehl == B_STATUS) z.fehler = !a.ok;
+  }
+  if (a.fehler.length() && (a.befehl != B_STATUS || (ansicht == EINSTELLUNGEN && a.ip == kamera().ip))) {
+    toast(a.fehler, true);
+  } else if (a.befehl == B_ALARM && a.ok) {
+    toast("Alarm wird abgespielt", false);
+  }
+}
+
+// Übernimmt Ergebnisse und schickt den nächsten Befehl los:
+// erst Wünsche des Benutzers, dann Zustände laden, zuletzt abmelden
+void steuerSchritt() {
+  if (beschaeftigt || !kamerasGeladen || !reolink::eingerichtet()) return;
+  if (ergebnisOffen) { uebernehmeErgebnis(); ergebnisOffen = false; }
+  if (WiFi.status() != WL_CONNECTED) return;
+  for (int b : { B_ALARM, B_LICHT, B_NACHT }) {
+    if (!wunsch[b].offen) continue;
+    wunsch[b].offen = false;
+    starteBefehl((Befehl)b, wunsch[b].ip, wunsch[b].wert);
+    return;
+  }
+  // In der Kamera-Ansicht mit Ton ist dafür zu wenig Speicher frei
+  if (ansicht == EINSTELLUNGEN || !tonAn) {
+    for (size_t n = 0; n < kameras.size(); n++) {
+      size_t i = (kameraIndex + n) % kameras.size();
+      if (!zustaende[i].laden) continue;
+      zustaende[i].laden = false;
+      if (!kameras[i].ip.length()) continue;
+      starteBefehl(B_STATUS, kameras[i].ip);
+      return;
+    }
+  }
+  if (ansicht == KAMERA && sitzungOffen) starteBefehl(B_ABMELDEN, "");
+}
+
+// ---------- Einstellungsfenster ----------
+
+enum Karte { K_ZURUECK, K_LICHT, K_NACHT, K_TON, K_ALARM, K_ANZAHL };
+int auswahl = K_ZURUECK;
+unsigned long alarmSeit = 0;         // erster Druck auf Alarm, 0 = nicht gedrückt
+float fokus[K_ANZAHL];               // 0..1, läuft beim Wechseln weich mit
+float schalter[K_ANZAHL];            // 0 = aus, 1 = an
+uint32_t gemalt[K_ANZAHL];           // Kennzahl des zuletzt gemalten Zustands
+
+int wertVon(int k) {                 // -1 = noch unbekannt
+  switch (k) {
+    case K_LICHT: return wirdGesendet(B_LICHT) ? (wunsch[B_LICHT].offen ? wunsch[B_LICHT].wert : auftrag.wert) : zustand().licht;
+    case K_NACHT: return wirdGesendet(B_NACHT) ? (wunsch[B_NACHT].offen ? wunsch[B_NACHT].wert : auftrag.wert) : zustand().nacht;
+    case K_TON:   return tonAn;
+    default:      return 0;
+  }
+}
+
+bool istAn(int k) {
+  return k == K_NACHT ? wertVon(k) == reolink::NACHT_AN : k == K_ALARM ? alarmSeit > 0 : wertVon(k) == 1;
+}
+
+bool arbeitet(int k) {
+  return (k == K_LICHT && wirdGesendet(B_LICHT)) || (k == K_NACHT && wirdGesendet(B_NACHT))
+      || (k == K_ALARM && wirdGesendet(B_ALARM)) || (k == K_TON && tonAn && ton::verbindet());
+}
+
+void kartenplatz(int k, int& x, int& y) { x = (k - 1) % 2 ? 164 : 10; y = (k - 1) / 2 ? 124 : 42; }
+const int KARTE_B = 146, KARTE_H = 74;
+
+void maleKopf() {
+  float f = fokus[K_ZURUECK];
+  ui::rund(8, 5, 92, 28, 14, ui::mische(F_KARTE, F_AKZENT, f));
+  uint16_t farbe = ui::mische(F_NEBEN, F_TEXT, f);
+  ui::symbol(ui::ICON_ZURUECK, 25, 19, farbe);
+  ui::text(ui::SCHRIFT_KLEIN, "Zurück", 40, 19, farbe);
+  ui::text(ui::SCHRIFT_NORMAL, kameraName(), 310, 19, F_TEXT, ui::RECHTS);
+}
+
+int maleK;                           // welche Karte maleKarte() zeichnen soll
+void maleKarte() {
+  static const char* TITEL[] = { "", "Licht", "Nachtsicht", "Ton", "Alarm" };
+  static const uint16_t FARBE[] = { 0, F_LICHT, F_NACHT, F_TON, F_ALARM };
+  const int k = maleK;
+  int x, y;
+  kartenplatz(k, x, y);
+  uint16_t grund = ui::mische(F_KARTE, F_KARTE_FOKUS, fokus[k]);
+  if (k == K_ALARM) grund = ui::mische(grund, F_ALARM, schalter[k] * 0.35f);
+
+  // Fokusrahmen: farbige Fläche mit etwas kleinerer Karte darauf
+  ui::rund(x, y, KARTE_B, KARTE_H, 14, ui::mische(F_HINTERGRUND, k == K_ALARM && alarmSeit ? F_ALARM : F_AKZENT, fokus[k]));
+  ui::rund(x + 2, y + 2, KARTE_B - 4, KARTE_H - 4, 12, grund);
+
+  ui::kreis(x + 29, y + 27, 17, ui::mische(ui::mische(F_FLAECHE, F_NEBEN, fokus[k] * 0.2f), FARBE[k], schalter[k]));
+  const ui::Symbol& icon = k == K_LICHT ? (istAn(k) ? ui::ICON_LICHT_AN : ui::ICON_LICHT_AUS)
+                         : k == K_NACHT ? ui::ICON_NACHT
+                         : k == K_TON   ? (istAn(k) ? ui::ICON_TON_AN : ui::ICON_TON_AUS) : ui::ICON_ALARM;
+  ui::symbol(icon, x + 29, y + 27, ui::mische(F_TEXT, F_HINTERGRUND, schalter[k]));
+  ui::text(ui::SCHRIFT_FETT, k == K_ALARM && alarmSeit ? "Bestätigen" : TITEL[k], x + 13, y + 58, F_TEXT);
+
+  // Rechts oben: Schalter, Auswahl oder Ladeanzeige
+  const int rx = x + KARTE_B - 14, my = y + 27;
+  if (k == K_ALARM) {
+    if (alarmSeit) {                 // Restzeit
+      float rest = 1 - min(1.0f, (millis() - alarmSeit) / (float)ALARM_FRIST_MS);
+      ui::rund(rx - 60, my - 2, 60, 4, 2, ui::mische(grund, F_TEXT, 0.25f));
+      if (rest > 0.07f) ui::rund(rx - 60, my - 2, 60 * rest, 4, 2, F_TEXT);
+    } else if (arbeitet(k)) ui::ladekreis(rx - 12, my, 7, F_NEBEN);
+    return;
+  }
+  int wert = wertVon(k);
+  if (wert < 0) {
+    if (!reolink::eingerichtet() || zustand().fehler || !kamera().ip.length()) {
+      ui::symbol(ui::ICON_FEHLER_KLEIN, rx - 10, my, F_NEBEN);
+    } else {                         // Platzhalter, der sanft pulsiert
+      float puls = 0.5f + 0.5f * sinf(millis() / 220.0f);
+      ui::rund(rx - 40, my - 11, 40, 22, 11, ui::mische(grund, F_FLAECHE, 0.35f + 0.65f * puls));
+    }
+    return;
+  }
+  int links;
+  if (k == K_NACHT) {
+    const char* t = wert == reolink::NACHT_AN ? "An" : wert == reolink::NACHT_AUS ? "Aus" : "Auto";
+    ui::rund(rx - 44, my - 11, 44, 22, 11, F_FLAECHE);
+    ui::text(ui::SCHRIFT_KLEIN, t, rx - 22, my, wert == reolink::NACHT_AN ? F_NACHT : F_TEXT, ui::MITTE);
+    links = rx - 44;
+  } else {
+    ui::rund(rx - 40, my - 11, 40, 22, 11, ui::mische(F_FLAECHE, FARBE[k], schalter[k]));
+    ui::kreis(rx - 29 + 18 * schalter[k], my, 8, F_TEXT);
+    links = rx - 40;
+  }
+  if (arbeitet(k)) ui::ladekreis(links - 14, my, 6, F_NEBEN);
+}
+
+// Malt nur die Teile neu, die sich seit dem letzten Mal sichtbar geändert haben
+void zeichneEinstellungen(bool alles) {
+  static unsigned long zuletzt = 0;
+  float dt = min(50UL, millis() - zuletzt);
+  zuletzt = millis();
+  for (int k = 0; k < K_ANZAHL; k++) {
+    auto laufe = [&](float& w, bool an, float dauer) {
+      w = alles ? an : an ? min(1.0f, w + dt / dauer) : max(0.0f, w - dt / dauer);
+    };
+    laufe(fokus[k], k == auswahl, 110);
+    laufe(schalter[k], istAn(k), 160);
+    bool bewegt = arbeitet(k) || (k == K_ALARM && alarmSeit)
+               || (k != K_ZURUECK && wertVon(k) < 0 && !zustand().fehler);
+    uint32_t kennzahl = (uint32_t)(fokus[k] * 31) | (uint32_t)(schalter[k] * 31) << 5
+                      | (uint32_t)(wertVon(k) + 1) << 10 | (uint32_t)zustand().fehler << 13
+                      | (uint32_t)(alarmSeit > 0) << 14 | (bewegt ? (millis() / 25) << 16 | 1u << 15 : 0);
+    if (!alles && kennzahl == gemalt[k]) continue;
+    gemalt[k] = kennzahl;
+    if (k == K_ZURUECK) { ui::male(0, 0, 320, 38, F_HINTERGRUND, maleKopf); continue; }
+    int x, y;
+    maleK = k;
+    kartenplatz(k, x, y);
+    ui::male(x, y, KARTE_B, KARTE_H, F_HINTERGRUND, maleKarte);
+  }
+}
+
+void maleKameraKopf();
+void starteTon() { ton::hoere(tonAn && kamerasGeladen ? kamera().tonStream : String("")); }
+
+void oeffneEinstellungen() {
+  ansicht = EINSTELLUNGEN;
+  auswahl = K_ZURUECK;
+  alarmSeit = 0;
+  toastText = "";
+  zustand().laden = true;            // bekannter Zustand steht sofort da, wird still aufgefrischt
+  frigate::trennen();
+  free(jpgPuffer);                   // Platz für Ton + verschlüsselte Kamera-Verbindung
+  jpgPuffer = nullptr;
+  M5.Display.fillScreen(F_HINTERGRUND);
+  zeichneEinstellungen(true);
+  zeichneFuss();
+  Serial.printf("Einstellungen %s: licht=%d nacht=%d, Speicher %u/%u\n", kamera().name.c_str(),
+                zustand().licht, zustand().nacht, (unsigned)heap_caps_get_free_size(MALLOC_CAP_8BIT),
+                (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
+}
+
+void schliesseEinstellungen() {
+  ansicht = KAMERA;
+  toastText = "";
+  letztesBild = 0;
+  M5.Display.fillScreen(F_HINTERGRUND);
+  ui::male(0, 0, 320, BILD_Y, F_HINTERGRUND, maleKameraKopf);
+  zeichneFuss();
+  Serial.println("Kamera-Ansicht");
+}
+
+void druecke(int k) {
+  if (k == K_ZURUECK) { schliesseEinstellungen(); return; }
+  if (k == K_TON) {
+    if (!kamera().tonStream.length()) { toast("Diese Kamera hat keinen Ton", true); return; }
+    tonAn = !tonAn;
+    starteTon();
+    if (tonAn && zustand().mikrofon == 0) toast("Tonaufnahme der Kamera ist aus", true);
+    else toastWeg();
+    return;
+  }
+  if (!reolink::eingerichtet()) { toast("Kamera-Zugang fehlt", true); return; }
+  if (!kamera().ip.length()) { toast("Kamera-Adresse unbekannt", true); return; }
+  if (k == K_ALARM) {
+    if (!alarmSeit) { alarmSeit = millis(); toastWeg(); return; }
+    alarmSeit = 0;
+    wunsch[B_ALARM] = { true, kamera().ip, 1 };
+    return;
+  }
+  if (wertVon(k) < 0) {              // Zustand noch unbekannt: nicht blind umschalten
+    if (zustand().fehler) { zustand().fehler = false; zustand().laden = true; toastWeg(); }
+    return;
+  }
+  int neu;
+  if (k == K_LICHT) neu = !wertVon(k);
+  else neu = wertVon(k) == reolink::NACHT_AUTO ? reolink::NACHT_AN
+           : wertVon(k) == reolink::NACHT_AN ? reolink::NACHT_AUS : reolink::NACHT_AUTO;
+  toastWeg();
+  wunsch[k == K_LICHT ? B_LICHT : B_NACHT] = { true, kamera().ip, neu };
+}
+
+void einstellungenSchritt() {
+  if (tasteA || tasteC) {
+    auswahl = (auswahl + (tasteC ? 1 : -1) + K_ANZAHL) % K_ANZAHL;
+    alarmSeit = 0;
+  }
+  bool ok = tasteB;
+  tasteA = tasteB = tasteC = false;
+  if (ok) druecke(auswahl);
+  if (ansicht != EINSTELLUNGEN) return;
+  if (alarmSeit && millis() - alarmSeit > ALARM_FRIST_MS) alarmSeit = 0;
+
+  static String tonAlt;
+  String t = ton::meldung();
+  if (t != tonAlt) {
+    tonAlt = t;
+    // Ist die Tonaufnahme aus, wurde das beim Einschalten schon gesagt
+    if (t.length() && !ton::verbindet() && zustand().mikrofon != 0) toast(t, true);
+  }
+  zeichneEinstellungen(false);
+}
+
+// ---------- Kamera-Ansicht ----------
+
+String kopfFehler;                   // z. B. "Keine Verbindung"
+
+void maleKameraKopf() {
+  if (!kamerasGeladen) return;
+  ui::text(ui::SCHRIFT_NORMAL, kameraName(), 10, 14, F_TEXT);
+  if (tonAn) ui::symbol(ui::ICON_TON_KLEIN, 10 + ui::textBreite(ui::SCHRIFT_NORMAL, kameraName()) + 16, 14, F_TON);
+  if (kopfFehler.length()) {
+    ui::text(ui::SCHRIFT_KLEIN, kopfFehler, 310, 14, F_LICHT, ui::RECHTS);
+    return;
+  }
+  int n = kameras.size();            // ein Punkt pro Kamera
+  for (int i = 0; i < n; i++) {
+    bool hier = i == kameraIndex;
+    ui::kreis(306 - (n - 1 - i) * 12, 14, hier ? 3.5f : 2.5f, hier ? F_TEXT : ui::mische(F_FLAECHE, F_NEBEN, 0.3f));
+  }
+}
+
+void zeichneKameraKopf() { ui::male(0, 0, 320, BILD_Y, F_HINTERGRUND, maleKameraKopf); }
+
+struct { const ui::Symbol* icon; String titel, text; bool laedt; } seite;
+
+void maleSeite() {
+  ui::kreis(160, BILD_Y + 52, 30, F_KARTE);
+  ui::symbol(*seite.icon, 160, BILD_Y + 52, F_TEXT);
+  ui::text(ui::SCHRIFT_TITEL, seite.titel, 160, BILD_Y + 106, F_TEXT, ui::MITTE);
+  ui::text(ui::SCHRIFT_KLEIN, seite.text, 160, BILD_Y + 130, F_NEBEN, ui::MITTE);
+  if (seite.laedt) ui::ladekreis(160, BILD_Y + 156, 8, F_AKZENT);
+}
+
+// Ganzseitige Meldung statt Kamerabild. laedt = drehende Anzeige
+void zeigeSeite(const ui::Symbol& icon, const String& titel, const String& text, bool laedt = false) {
+  bool neu = titel != seite.titel || text != seite.text;
+  static unsigned long zuletzt = 0;
+  if (!neu && !(laedt && millis() - zuletzt >= 33)) return;
+  zuletzt = millis();
+  seite = { &icon, titel, text, laedt };
+  if (neu) {
+    ui::male(0, BILD_Y, 320, BILD_H, F_HINTERGRUND, maleSeite);
+    Serial.printf("Seite: %s - %s\n", titel.c_str(), text.c_str());
+  } else {
+    ui::male(140, BILD_Y + 144, 40, 26, F_HINTERGRUND, maleSeite);
+  }
+}
+
+// Bildmaße aus dem JPEG-Kopf (SOF-Marker) lesen
+void jpegMasse(const uint8_t* p, size_t laenge, int& b, int& h) {
+  b = h = 0;
+  for (size_t i = 2; i + 8 < laenge && p[i] == 0xFF; ) {
+    if (p[i + 1] >= 0xC0 && p[i + 1] <= 0xC2) {
+      h = (p[i + 5] << 8) | p[i + 6];
+      b = (p[i + 7] << 8) | p[i + 8];
+      return;
+    }
+    i += 2 + ((p[i + 2] << 8) | p[i + 3]);
+  }
+}
+
+void pruefeTasten() {
+  M5.update();
+  if (M5.BtnA.wasPressed()) tasteA = true;
+  if (M5.BtnB.wasPressed()) tasteB = true;
+  if (M5.BtnC.wasPressed()) tasteC = true;
+}
+
+// Verbindet, meldet an und lädt die Kameraliste. true = bereit für Bilder
+bool bereiteVor() {
+  if (!zugang.wlanName.length())        { zeigeSeite(ui::ICON_WLAN, "Kein WLAN eingetragen", "include/wifi_daten.h ausfüllen"); return false; }
+  if (!frigate::eingerichtet())  { zeigeSeite(ui::ICON_KAMERA, "Frigate-Zugang fehlt", "include/frigate_daten.h ausfüllen"); return false; }
+  if (WiFi.status() != WL_CONNECTED) { zeigeSeite(ui::ICON_WLAN, "WLAN wird verbunden", zugang.wlanName, true); return false; }
+  if ((long)(millis() - naechsterVersuch) < 0) return false;
+
+  String fehler;
+  if (!angemeldet) {
+    if (!kamerasGeladen) zeigeSeite(ui::ICON_KAMERA, "Kameras werden geladen", "Einen Moment …");
+    int code = frigate::anmelden(fehler);
+    if (code != 200) {
+      zeigeSeite(ui::ICON_FEHLER, "Keine Verbindung zu Frigate", fehler);
+      naechsterVersuch = millis() + (code == 401 || code == 429 ? 60000 : 10000);
+      return false;
+    }
+    angemeldet = true;
+  }
+  if (kamerasGeladen) return true;
+  int code = frigate::ladeKameras(kameras, fehler);
+  if (code == 401) { angemeldet = false; return false; }
+  if (code != 200 || kameras.empty()) {
+    zeigeSeite(ui::ICON_FEHLER, "Keine Kameras gefunden", fehler);
+    naechsterVersuch = millis() + 10000;
+    return false;
+  }
+  zustaende.assign(kameras.size(), KameraZustand());
+  kameraIndex = 0;
+  kamerasGeladen = true;
+  zeichneKameraKopf();
+  zeichneFuss();
+  return true;
+}
+
+// Nimmt notfalls einen kleineren Puffer, wenn der Speicher knapp ist
+bool holeJpgPuffer() {
+  for (jpgGroesse = JPG_MAX; jpgGroesse >= JPG_MIN; jpgGroesse -= 4 * 1024) {
+    jpgPuffer = (uint8_t*)malloc(jpgGroesse);
+    if (jpgPuffer) return true;
+  }
+  return false;
+}
+
+void kameraSchritt() {
+  if (kamerasGeladen) {
+    if (tasteB) {
+      tasteA = tasteB = tasteC = false;
+      oeffneEinstellungen();
+      return;
+    }
+    if (tasteA || tasteC) {
+      int n = kameras.size();
+      kameraIndex = (kameraIndex + (tasteC ? 1 : -1) + n) % n;
+      kopfFehler = "";
+      M5.Display.fillRect(0, BILD_Y, 320, BILD_H, F_HINTERGRUND);
+      zeichneKameraKopf();
+      letztesBild = 0;
+      starteTon();                   // Ton folgt der gezeigten Kamera
+    }
+  }
+  tasteA = tasteB = tasteC = false;
+  if (!bereiteVor()) return;
+
+  if (!jpgPuffer) {                  // wurde für die Einstellungen freigegeben
+    if (tonAn && !steuerungFertig()) return;   // erst muss die Kamera-Verbindung zu sein
+    if (!holeJpgPuffer()) return;
+  }
+  if (letztesBild && millis() - letztesBild < BILD_ABSTAND_MS) return;
+
+  static uint32_t alteSumme = 0;
+  static int abfragen = 0, bilder = 0;
+  static unsigned long seit = 0;
+  bool erstes = !letztesBild;
+  int code;
+  String fehler;
+  size_t laenge = frigate::ladeBild(kamera().name, BILD_H, jpgPuffer, jpgGroesse, code, fehler, pruefeTasten);
+  letztesBild = millis();
+  if (tasteA || tasteB || tasteC) { if (erstes) letztesBild = 0; return; }   // Bild ist schon überholt
+
+  if (laenge > 0) {
+    abfragen++;
+    uint32_t summe = esp_rom_crc32_le(0, jpgPuffer, laenge);
+    bool seiteWeg = seite.titel.length();
+    if (seiteWeg) { seite.titel = ""; M5.Display.fillRect(0, BILD_Y, 320, BILD_H, F_HINTERGRUND); }
+    if (kopfFehler.length()) { kopfFehler = ""; zeichneKameraKopf(); }
+    if (erstes || seiteWeg || summe != alteSumme) {   // gleiche Bilder nicht doppelt zeichnen
+      alteSumme = summe;
+      bilder++;
+      int bw, bh;
+      jpegMasse(jpgPuffer, laenge, bw, bh);
+      float skala = 1.0f;            // zu große Bilder verkleinern
+      if (bw > 0 && bh > 0) skala = min(1.0f, min(320.0f / bw, (float)BILD_H / bh));
+      M5.Display.drawJpg(jpgPuffer, laenge, 0, BILD_Y, 320, BILD_H, 0, 0, skala, skala, middle_center);
+    }
+    if (millis() - seit >= 5000) {
+      float s = (millis() - seit) / 1000.0f;
+      Serial.printf("%s: %.1f Bilder/s neu, %.1f Abfragen/s, %u Bytes\n",
+                    kamera().name.c_str(), bilder / s, abfragen / s, (unsigned)laenge);
+      abfragen = bilder = 0;
+      seit = millis();
+    }
+  } else if (code == 401) {
+    angemeldet = false;              // Sitzung abgelaufen, wird beim nächsten Durchlauf erneuert
+  } else {
+    Serial.printf("Bild-Fehler %d: %s\n", code, fehler.c_str());
+    kopfFehler = code < 0 && code > -100 ? String("Keine Verbindung") : fehler;
+    zeichneKameraKopf();
+    naechsterVersuch = millis() + 2000;
+  }
+}
+
+// ---------- Update über WLAN ----------
+
+int updateProzent = 0;
+
+void maleUpdate() {
+  ui::kreis(160, 80, 30, F_KARTE);
+  ui::symbol(ui::ICON_UPDATE, 160, 80, F_AKZENT);
+  ui::text(ui::SCHRIFT_TITEL, "Update wird installiert", 160, 134, F_TEXT, ui::MITTE);
+  ui::text(ui::SCHRIFT_KLEIN, "Bitte nicht ausschalten", 160, 158, F_NEBEN, ui::MITTE);
+  ui::rund(60, 184, 200, 6, 3, F_FLAECHE);
+  if (updateProzent > 2) ui::rund(60, 184, 2.0f * updateProzent, 6, 3, F_AKZENT);
+}
+
+void updateAnzeige(int prozent) {
+  if (prozent < 0) {                 // fehlgeschlagen: normal weiterlaufen
+    schliesseEinstellungen();
+    starteTon();
+    return;
+  }
+  updateProzent = prozent;
+  if (prozent > 0) { ui::male(56, 180, 208, 14, F_HINTERGRUND, maleUpdate); return; }
+  ton::hoere("");                    // Speicher und Leitung für das Update frei machen
+  frigate::trennen();
+  free(jpgPuffer);
+  jpgPuffer = nullptr;
+  toastText = "";
+  seite.titel = "";
+  ui::male(0, 0, 320, 240, F_HINTERGRUND, maleUpdate);
+}
+
+#ifdef TESTFOTO
+// Nur in der Testversion (env "test"): "S" schickt den echten Displayinhalt über USB
+void testfoto() {
+  static uint16_t zeilen[320 * 8];
+  Serial.flush(); delay(300); Serial.updateBaudRate(921600); delay(300);
+  for (uint16_t y = 0; y < 240; y += 8) {
+    uint16_t kopf[4] = { 0, 320, y, (uint16_t)(y + 8) };
+    M5.Display.readRect(0, y, 320, 8, zeilen);
+    Serial.write((uint8_t*)"STRF", 4);
+    Serial.write((uint8_t*)kopf, 8);
+    Serial.write((uint8_t*)zeilen, sizeof(zeilen));
+  }
+  Serial.flush(); delay(100); Serial.updateBaudRate(115200); delay(100);
+}
+#endif
+
+// ---------- Programm ----------
+
+void setup() {
+  Serial.begin(115200);
+  auto cfg = M5.config();
+  cfg.serial_baudrate = 115200;
+  M5.begin(cfg);
+  M5.Display.setBrightness(HELLIGKEIT);
+  M5.Speaker.setVolume(LAUTSTAERKE);
+  M5.Display.fillScreen(F_HINTERGRUND);
+
+  ladeZugang();
+  ui::begin();
+  holeJpgPuffer();
+  xTaskCreatePinnedToCore(steuerTask, "steuer", 10240, nullptr, 1, &steuerTaskHandle, 0);
+  if (zugang.wlanName.length()) {
+    WiFi.setHostname(GERAET_NAME);
+    WiFi.mode(WIFI_STA);
+    WiFi.setSleep(false);            // flüssigere Bilder und Ton
+    WiFi.begin(zugang.wlanName.c_str(), zugang.wlanPasswort.c_str());
+  }
+  fernupdate::begin(updateAnzeige);
+  Serial.println("Gestartet");
+}
+
+void loop() {
+  pruefeTasten();
+  while (Serial.available()) {
+    char ch = Serial.read();
+#ifdef TESTFOTO
+    if (ch == 'S') testfoto();
+    if (ch == 'X') abort();          // Absturz, um den Rückfall nach einem Update zu testen
+#endif
+    if (ch == 'A') tasteA = true;
+    if (ch == 'B') tasteB = true;
+    if (ch == 'C') tasteC = true;
+  }
+  fernupdate::schritt();
+  steuerSchritt();
+  if (toastText.length() && (long)(millis() - toastBis) > 0) toastWeg();
+  if (ansicht == KAMERA) kameraSchritt();
+  else                   einstellungenSchritt();
+  delay(ansicht == KAMERA ? 1 : 8);
+}

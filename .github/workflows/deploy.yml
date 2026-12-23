@@ -1,0 +1,54 @@
+# Baut bei jedem Hochladen auf main das Programm und legt es als Release ab.
+# Der Verteiler (Repo M5Stack-deploy, läuft in Coolify auf dem Raspi) sieht das
+# neue Release und spielt es über WLAN auf den M5Stack auf.
+name: Deploy
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["**.md"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency: deploy
+
+jobs:
+  bauen:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.platformio
+            .pio/cache
+          key: pio-${{ hashFiles('platformio.ini') }}-${{ github.run_number }}
+          restore-keys: pio-${{ hashFiles('platformio.ini') }}-
+
+      - name: Version festlegen
+        run: |
+          echo "FIRMWARE_VERSION=${GITHUB_RUN_NUMBER}-${GITHUB_SHA::7}" >> "$GITHUB_ENV"
+          echo "FIRMWARE_ZEIT=$(date +%s)" >> "$GITHUB_ENV"
+
+      - name: Programm bauen
+        run: |
+          pip install platformio==6.2.*
+          platformio run -e m5stack-basic
+
+      - name: Als Release ablegen
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="v${GITHUB_RUN_NUMBER}"
+          cp .pio/build/m5stack-basic/firmware.bin .
+          SUMME=$(sha256sum firmware.bin | cut -d' ' -f1)
+          printf '{"version":"%s","tag":"%s","gebaut":%s,"sha256":"%s"}\n' \
+            "$FIRMWARE_VERSION" "$TAG" "$FIRMWARE_ZEIT" "$SUMME" > version.json
+          gh release create "$TAG" firmware.bin version.json \
+            --target "$GITHUB_SHA" --title "Version $FIRMWARE_VERSION" \
+            --notes "Automatisch gebaut aus $GITHUB_SHA"
