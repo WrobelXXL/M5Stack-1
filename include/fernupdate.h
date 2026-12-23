@@ -7,8 +7,14 @@
 // Das Passwort selbst geht dabei nie über das Netzwerk.
 namespace fernupdate {
   // anzeige(prozent): 0 = es geht los (Speicher freigeben!), -1 = abgebrochen
-  void begin(void (*anzeige)(int prozent));
+  // diagnose liefert weitere Angaben für /version, z. B. ,"wlan":-60
+  void begin(void (*anzeige)(int prozent), String (*diagnose)());
   String versionKurz();              // "v3" = drittes Programm von GitHub, "Test" = per USB aufgespielt
+  // Suche von Hand: /version meldet dem Verteiler auf dem Raspi, dass er sofort nachsehen soll.
+  // Er spielt das Update dann auf oder antwortet über /stand
+  enum Suche { NICHTS, SUCHT, AKTUELL, FEHLGESCHLAGEN, KEINE_ANTWORT };
+  void  suche();
+  Suche suchstand();                 // Ergebnisse werden genau einmal geliefert
   bool bestaetigt();                 // läuft das Programm stabil? Vorher nicht neu starten
   void schritt();                    // regelmäßig in loop() aufrufen
 }

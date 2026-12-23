@@ -12,6 +12,7 @@
 #include <esp_rom_crc.h>
 #include <esp_timer.h>
 #include <Preferences.h>
+#include "akku.h"
 #include <atomic>
 #include <vector>
 #include "zugang.h"
@@ -24,6 +25,9 @@
 // ---------- Einstellungen zum Anpassen ----------
 
 const uint8_t HELLIGKEIT = 130;      // 0-255, am USB-Kabel
+// Strom, den der Akku-Chip vom USB-Kabel nimmt, für Gerät UND Akku zusammen. Die 150 mA der
+// M5-Bibliothek verbraucht das Gerät bei hellem Display schon selbst, der Akku würde nie voll
+const uint16_t LADESTROM_MA = 250;
 const uint8_t HELLIGKEIT_AKKU = 90;  // etwas dunkler, damit der Akku länger hält
 const uint8_t LAUTSTAERKE = 200;     // 0-255, Ton der Kameras
 
@@ -85,7 +89,7 @@ int testAkku = -1;                   // Testversion: vorgegebener Akkustand, +10
 
 // ---------- Akku ----------
 
-int akku = -1;                       // 0, 25, 50, 75 oder 100 (feiner misst der Chip nicht), -1 = unbekannt
+int akku = -1;                       // Prozent, geschätzt aus den vier Stufen des Chips. -1 = unbekannt
 bool akkuLaedt = false;
 bool amAkku = false;                 // kein USB-Strom
 
@@ -99,8 +103,41 @@ int ausWahl = 0;                     // Platz in AUS_MINUTEN, bleibt nach einem 
 
 // Weiches Überblenden der Helligkeit. Läuft über einen Timer, damit es auch während
 // eines Bild-Downloads gleichmäßig bleibt
+// ---------- Wächter ----------
+// Bleibt das Programm hängen, startet es sich selbst neu und merkt sich die Stelle (siehe /version)
+
+enum Ort { O_TASTEN = 1, O_SERVER, O_AKKU, O_BEFEHLE, O_STROM, O_ANZEIGE, O_NETZ, O_KAMERA };
+const unsigned long HAENGT_MS = 15000;
+volatile uint8_t ort = 0;
+volatile unsigned long lebtSeit = 0;             // letzter Durchlauf von loop(), 0 = noch nicht gestartet
+volatile unsigned long netzSeit = 0, befehlSeit = 0;   // laufende Hintergrundarbeit, 0 = keine
+unsigned long stauMs = 0;                        // längster Aufenthalt an einer Stelle ...
+uint8_t stauOrt = 0;                             // ... und wo
+RTC_NOINIT_ATTR uint32_t haengerMarke, haengerOrt;
+const uint32_t HAENGER_MARKE = 0x4A3B2C1D;
+
+void waechter() {
+  unsigned long jetzt = millis(), n = netzSeit, b = befehlSeit, l = lebtSeit;
+  uint8_t wo = l && (long)(jetzt - l) > (long)HAENGT_MS ? ort : n && (long)(jetzt - n) > 60000 ? O_NETZ
+             : b && (long)(jetzt - b) > 120000 ? O_KAMERA : 0;
+  if (!wo) return;
+  haengerOrt = wo;
+  haengerMarke = HAENGER_MARKE;
+  esp_restart();
+}
+
+unsigned long ortSeit = 0;
+void betrete(uint8_t neu) {
+  unsigned long jetzt = millis();
+  if (ort && jetzt - ortSeit > stauMs) { stauMs = jetzt - ortSeit; stauOrt = ort; }
+  ortSeit = max(1UL, jetzt);
+  lebtSeit = ortSeit;
+  ort = neu;
+}
+
 volatile float hell = 0, hellZiel = 0, hellSchritt = 0;
 void blendeSchritt(void*) {
+  waechter();
   if (hell == hellZiel) return;
   float neu = hell < hellZiel ? min(hell + hellSchritt, (float)hellZiel) : max(hell - hellSchritt, (float)hellZiel);
   hell = neu;
@@ -115,7 +152,7 @@ uint8_t normaleHelligkeit() { return amAkku ? HELLIGKEIT_AKKU : HELLIGKEIT; }
 // Akku mit Prozentzahl, rechtsbündig. Gibt zurück, wo links davon Platz ist
 int maleAkku(int rechts, int my) {
   if (akku < 0) return rechts;
-  uint16_t farbe = akkuLaedt ? F_TON : akku == 0 ? F_ALARM : akku == 25 ? F_LICHT : F_TEXT;
+  uint16_t farbe = akkuLaedt ? F_TON : akku <= 10 ? F_ALARM : akku <= 25 ? F_LICHT : F_TEXT;
   const uint16_t rand = ui::mische(F_HINTERGRUND, F_NEBEN, 0.75f);
   const int x = rechts - 28;
   ui::rund(x, my - 7, 25, 14, 4, rand);
@@ -123,7 +160,7 @@ int maleAkku(int rechts, int my) {
   ui::rund(x + 2, my - 5, max(4, 21 * akku / 100), 10, 2, farbe);
   ui::rund(x + 26, my - 2, 2, 4, 1, rand);
   if (akkuLaedt) ui::symbol(ui::ICON_BLITZ, x + 13, my, F_TEXT);
-  String t = akku == 0 ? String("< 25 %") : String(akku) + " %";
+  String t = String(akku) + " %";
   ui::text(ui::SCHRIFT_KLEIN, t, x - 5, my, F_TEXT, ui::RECHTS);
   return x - 5 - ui::textBreite(ui::SCHRIFT_KLEIN, t);
 }
@@ -181,6 +218,70 @@ void toastWeg() {
   if (!toastText.length()) return;
   toastText = "";
   zeichneFuss();
+}
+
+// ---------- Frigate im Hintergrund ----------
+// Alles, was auf Frigate warten muss, läuft in einem eigenen Task. So reagieren Tasten und
+// Anzeige immer sofort, auch wenn WLAN oder Server hängen.
+
+enum NetzArt { N_VERBINDEN, N_BILD, N_ABGLEICH };
+struct {
+  NetzArt art;
+  String kamera;                     // N_BILD
+  uint32_t nr = 0;                   // für welche Anzeige das Bild gedacht ist
+  bool anmelden = false, listeHolen = false, beimAnmelden = false;   // N_VERBINDEN
+  int code = 0;
+  String fehler;
+  size_t laenge = 0;
+  std::vector<frigate::Kamera> liste;
+} netz;                              // gehört dem Task, solange netzLaeuft
+std::atomic<bool> netzLaeuft{false};
+bool netzOffen = false;              // Ergebnis liegt bereit
+bool netzAufraeumen = false, pufferWeg = false;
+uint32_t bildNr = 0;                 // zählt hoch, wenn ein laufendes Bild nicht mehr gebraucht wird
+TaskHandle_t netzTaskHandle = nullptr;
+#ifdef TESTFOTO
+volatile bool testStau = false;      // Testversion: Frigate antwortet 8 s lang nicht
+#endif
+
+void netzTask(void*) {
+  for (;;) {
+    ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+#ifdef TESTFOTO
+    if (testStau) { testStau = false; vTaskDelay(pdMS_TO_TICKS(8000)); }
+#endif
+    netz.fehler = "";
+    netz.code = 200;
+    if (netz.art == N_BILD) {
+      netz.laenge = frigate::ladeBild(netz.kamera, BILD_H, jpgPuffer, jpgGroesse, netz.code, netz.fehler, nullptr);
+    } else if (netz.art == N_ABGLEICH) {
+      netz.code = frigate::ladeKameras(netz.liste, netz.fehler);
+    } else {
+      if (netz.anmelden) netz.code = frigate::anmelden(netz.fehler);
+      netz.beimAnmelden = netz.code != 200;
+      if (!netz.beimAnmelden && netz.listeHolen) netz.code = frigate::ladeKameras(netz.liste, netz.fehler);
+    }
+    netzSeit = 0;
+    netzLaeuft = false;
+  }
+}
+
+bool netzFrei() { return !netzLaeuft && !netzOffen && !netzAufraeumen; }
+
+void raeumeAufWennFrei() {
+  if (!netzAufraeumen || netzLaeuft) return;
+  frigate::trennen();
+  if (pufferWeg) { free(jpgPuffer); jpgPuffer = nullptr; }
+  netzOffen = netzAufraeumen = pufferWeg = false;
+}
+
+// Verbindung zu Frigate schließen, auf Wunsch auch den Bildpuffer freigeben.
+// Lädt gerade noch etwas, passiert das, sobald es fertig ist
+void trenneFrigate(bool mitPuffer) {
+  bildNr++;
+  netzAufraeumen = true;
+  pufferWeg |= mitPuffer;
+  raeumeAufWennFrei();
 }
 
 // ---------- Kamera-Befehle im Hintergrund ----------
@@ -282,6 +383,7 @@ void steuerTask(void*) {
         schalteKameras(a);
         break;
     }
+    befehlSeit = 0;
     beschaeftigt = false;
   }
 }
@@ -293,6 +395,7 @@ void starteBefehl(Befehl b, const String& ip, int wert = 0) {
   auftrag.wert = wert;
   ergebnisOffen = true;
   if (b != B_KAMERAS) sitzungOffen = b != B_ABMELDEN;
+  befehlSeit = max(1UL, millis());
   beschaeftigt = true;
   xTaskNotifyGive(steuerTaskHandle);
 }
@@ -337,7 +440,9 @@ void steuerSchritt() {
   if (beschaeftigt || !kamerasGeladen) return;
   if (ergebnisOffen) { uebernehmeErgebnis(); ergebnisOffen = false; }
   if (WiFi.status() != WL_CONNECTED) return;
+  if (netzAufraeumen) return;          // Speicher und Verbindung sind noch belegt
   if (ansicht == AUS && kameraWunsch != KEINER) {
+    if (!netzFrei()) return;           // sonst nutzen zwei Tasks dieselbe Verbindung
     int w = kameraWunsch;
     kameraWunsch = KEINER;
     starteBefehl(B_KAMERAS, "", w);
@@ -415,6 +520,8 @@ void maleKopf() {
            akku < 0 ? rechts : rechts - 14, 19, F_TEXT, ui::RECHTS);
 }
 
+bool suchtUpdate = false;            // Druck auf "Version", Antwort des Raspi steht noch aus
+
 int maleK;                           // welche Karte maleKarte() zeichnen soll
 void maleKarte() {
   static const char* TITEL[] = { "", "Licht", "Nachtsicht", "Ton", "Alarm", "Ausschalten", "Version" };
@@ -449,6 +556,7 @@ void maleKarte() {
     return;
   }
   if (seiteVon(k)) {
+    if (k == K_VERSION && suchtUpdate) { ui::ladekreis(rx - 12, my, 7, F_AKZENT); return; }
     int minuten = AUS_MINUTEN[ausWahl];
     String t = k == K_VERSION ? fernupdate::versionKurz() : minuten ? String(minuten) + " Min" : String("Nie");
     int b = max(44, ui::textBreite(ui::SCHRIFT_KLEIN, t) + 20);
@@ -507,7 +615,7 @@ void zeichneEinstellungen(bool alles) {
     };
     laufe(fokus[k], k == auswahl, 110);
     laufe(schalter[k], istAn(k), 160);
-    bool bewegt = arbeitet(k) || (k == K_ALARM && alarmSeit)
+    bool bewegt = arbeitet(k) || (k == K_VERSION && suchtUpdate) || (k == K_ALARM && alarmSeit)
                || (k != K_ZURUECK && wertVon(k) < 0 && !zustand().fehler);
     uint32_t kennzahl = (uint32_t)(fokus[k] * 31) | (uint32_t)(schalter[k] * 31) << 5
                       | (uint32_t)(wertVon(k) + 1) << 10 | (uint32_t)zustand().fehler << 13
@@ -534,9 +642,7 @@ void oeffneEinstellungen() {
   alarmSeit = 0;
   toastText = "";
   zustand().laden = true;            // bekannter Zustand steht sofort da, wird still aufgefrischt
-  frigate::trennen();
-  free(jpgPuffer);                   // Platz für Ton + verschlüsselte Kamera-Verbindung
-  jpgPuffer = nullptr;
+  trenneFrigate(true);               // Platz für Ton + verschlüsselte Kamera-Verbindung
   M5.Display.fillScreen(F_HINTERGRUND);
   zeichneEinstellungen(true);
   zeichneFuss();
@@ -574,7 +680,14 @@ void druecke(int k) {
     Serial.printf("Ausschalten nach %d Min\n", AUS_MINUTEN[ausWahl]);
     return;
   }
-  if (k == K_VERSION) { toast("Updates kommen automatisch", false); return; }
+  if (k == K_VERSION) {
+    if (suchtUpdate) return;
+    if (WiFi.status() != WL_CONNECTED) { toast("Kein WLAN", true); return; }
+    suchtUpdate = true;
+    fernupdate::suche();
+    toast("Suche nach Updates …", false);
+    return;
+  }
   if (!reolink::eingerichtet()) { toast("Kamera-Zugang fehlt", true); return; }
   if (!kamera().ip.length()) { toast("Kamera-Adresse unbekannt", true); return; }
   if (k == K_ALARM) {
@@ -643,16 +756,18 @@ void pruefeAkku() {
   static unsigned long zuletzt = 0;
   static int vorher = -2;
   if (zuletzt && millis() - zuletzt < 2000) return;
+  const uint32_t vergangen = zuletzt ? millis() - zuletzt : 0;
   zuletzt = millis();
   int stand = M5.Power.getBatteryLevel();
   bool laedt = M5.Power.isCharging() == m5::Power_Class::is_charging;
 #ifdef TESTFOTO
   if (testAkku >= 0) { stand = testAkku % 1000; laedt = testAkku >= 1000; }
 #endif
-  bool akkubetrieb = !laedt && M5.Power.getChargeState() != m5::charge_state_t::full;
+  bool voll = !laedt && M5.Power.getChargeState() == m5::charge_state_t::full;
 #ifdef TESTFOTO
-  if (testAkku >= 0) akkubetrieb = !laedt;
+  if (testAkku >= 0) voll = false;
 #endif
+  bool akkubetrieb = !laedt && !voll;
   int jetzt = stand + (laedt ? 1000 : 0) + (akkubetrieb ? 2000 : 0);
   bool stabil = jetzt == vorher || vorher == -2;   // einzelne Ausreißer nicht anzeigen
   vorher = jetzt;
@@ -660,7 +775,9 @@ void pruefeAkku() {
     amAkku = akkubetrieb;
     if (strom == WACH) blende(normaleHelligkeit(), 500);
   }
-  if (!stabil || stand < 0 || (stand == akku && laedt == akkuLaedt)) return;
+  if (!stabil || stand < 0) return;
+  stand = akkustand::schritt(stand, laedt, voll, vergangen);
+  if (stand == akku && laedt == akkuLaedt) return;
   akku = stand;
   akkuLaedt = laedt;
   Serial.printf("Akku: %d %%%s\n", akku, akkuLaedt ? ", lädt" : "");
@@ -712,6 +829,7 @@ void wecke() {
   if (displayAus) {
     displayAus = false;
     M5.Display.wakeup();
+    M5.Power.Ip5306.setChargeCurrent(LADESTROM_MA, nullptr);
     letztesBild = 0;
   }
   strom = WACH;
@@ -766,8 +884,9 @@ void stromSchritt() {
   } else if (strom == STANDBY && !displayAus && hell == 0) {
     displayAus = true;
     if (ansicht == EINSTELLUNGEN) schliesseEinstellungen();   // meldet auch die Kamera-Sitzung ab
-    if (!tonAn) frigate::trennen();
+    if (!tonAn) trenneFrigate(false);
     M5.Display.sleep();
+    M5.Power.Ip5306.setChargeCurrent(150, nullptr);
   } else if (displayAus && amAkku && !tonAn) {   // wer zuhört, hört bei dunklem Display weiter
     // Erst Kamera-Sitzung schließen und ein neues Update bestätigen, aber nicht ewig darauf warten
     bool bereit = !beschaeftigt && !sitzungOffen && fernupdate::bestaetigt();
@@ -838,11 +957,10 @@ bool mitteGedrueckt() {
 bool haltekreis() {
   const int x = KREIS_X - KREIS_FELD / 2, y = KREIS_Y - KREIS_FELD / 2;
   // Das Bild unter dem Kreis merken, damit er sauber darüber liegt und spurlos verschwindet
-  uint16_t* bild = nullptr;
-  if (jpgPuffer && jpgGroesse >= KREIS_FELD * KREIS_FELD * 2) {
-    bild = (uint16_t*)jpgPuffer;
-    M5.Display.readRect(x, y, KREIS_FELD, KREIS_FELD, bild);
-  }
+  const size_t noetig = KREIS_FELD * KREIS_FELD * 2;
+  uint16_t* eigen = (uint16_t*)malloc(noetig);
+  uint16_t* bild = eigen ? eigen : netzFrei() && jpgPuffer && jpgGroesse >= noetig ? (uint16_t*)jpgPuffer : nullptr;
+  if (bild) M5.Display.readRect(x, y, KREIS_FELD, KREIS_FELD, bild);
   kreisOffen = kreisVoll = 0;
   halteHinweis = true;
   toastText = "";
@@ -873,6 +991,8 @@ bool haltekreis() {
   }
   Serial.printf("Haltekreis: %s, %.0f Bilder/s\n", kreisVoll >= 1 ? "voll" : "losgelassen",
                 bilder * 1000.0f / (millis() - beginn));
+  free(eigen);
+  ortSeit = millis();                // das Halten ist gewollt und zählt nicht als Stau
   halteHinweis = false;
   letzteTaste = millis();
   mitteSeit = 0;
@@ -903,7 +1023,7 @@ void setzePhase(AusPhase p) {
 void oeffneAus(AusPhase p) {
   ansicht = AUS;
   ton::hoere("");
-  frigate::trennen();
+  trenneFrigate(false);
   mitteSeit = 0;
   toastText = kopfFehler = seite.titel = ausTexte = "";
   ausBogen = p == GEHT_AUS ? 1 : 0;      // geht nahtlos aus dem vollen roten Kreis hervor
@@ -1000,52 +1120,65 @@ void ausSchritt() {
 }
 
 // Wurden Kameras woanders geschaltet (Frigate-Oberfläche, anderer M5Stack)?
-void gleicheAb() {
-  static unsigned long zuletzt = 0;
-  if (zuletzt && millis() - zuletzt < 10000) return;
-  zuletzt = millis();
-  std::vector<frigate::Kamera> liste;
-  String fehler;
-  int code = frigate::ladeKameras(liste, fehler);
-  if (code == 401) angemeldet = false;
-  if (code != 200) return;
-  merkeZustand(liste);
-  if (alleAus()) oeffneAus(RUHE);
+void starteNetz(NetzArt art) {
+  if (!netzFrei() || (beschaeftigt && auftrag.befehl == B_KAMERAS)) return;
+  netz.art = art;
+  netz.liste.clear();
+  if (art == N_BILD) { netz.kamera = kamera().name; netz.nr = bildNr; }
+  if (art == N_VERBINDEN) { netz.anmelden = !angemeldet; netz.listeHolen = !kamerasGeladen; }
+  netzOffen = true;
+  netzSeit = max(1UL, millis());
+  netzLaeuft = true;
+  xTaskNotifyGive(netzTaskHandle);
 }
 
-// Verbindet, meldet an und lädt die Kameraliste. true = bereit für Bilder
+void gleicheAb() {
+  static unsigned long zuletzt = 0;
+  if ((zuletzt && millis() - zuletzt < 10000) || !netzFrei()) return;
+  zuletzt = millis();
+  starteNetz(N_ABGLEICH);
+}
+
+void abgleichErgebnis() {
+  if (netz.code == 401) angemeldet = false;
+  if (netz.code != 200) return;
+  merkeZustand(netz.liste);
+  if (ansicht == KAMERA && alleAus()) oeffneAus(RUHE);
+}
+
+// Verbindet, meldet an und lädt die Kameraliste. false = noch nicht bereit
 bool bereiteVor() {
   if (!zugang.wlanName.length())        { zeigeSeite(ui::ICON_WLAN, "Kein WLAN eingetragen", "include/wifi_daten.h ausfüllen"); return false; }
   if (!frigate::eingerichtet())  { zeigeSeite(ui::ICON_KAMERA, "Frigate-Zugang fehlt", "include/frigate_daten.h ausfüllen"); return false; }
   if (WiFi.status() != WL_CONNECTED) { zeigeSeite(ui::ICON_WLAN, "WLAN wird verbunden", zugang.wlanName, true); return false; }
   if ((long)(millis() - naechsterVersuch) < 0) return false;
+  if (angemeldet && kamerasGeladen) return true;
+  if (!kamerasGeladen) zeigeSeite(ui::ICON_KAMERA, "Kameras werden geladen", "Einen Moment …", true);
+  starteNetz(N_VERBINDEN);
+  return false;
+}
 
-  String fehler;
-  if (!angemeldet) {
-    if (!kamerasGeladen) zeigeSeite(ui::ICON_KAMERA, "Kameras werden geladen", "Einen Moment …");
-    int code = frigate::anmelden(fehler);
-    if (code != 200) {
-      zeigeSeite(ui::ICON_FEHLER, "Keine Verbindung zu Frigate", fehler);
-      naechsterVersuch = millis() + (code == 401 || code == 429 ? 60000 : 10000);
-      return false;
-    }
-    angemeldet = true;
+void verbindenErgebnis() {
+  if (netz.beimAnmelden) {
+    zeigeSeite(ui::ICON_FEHLER, "Keine Verbindung zu Frigate", netz.fehler);
+    naechsterVersuch = millis() + (netz.code == 401 || netz.code == 429 ? 60000 : 10000);
+    return;
   }
-  if (kamerasGeladen) return true;
-  int code = frigate::ladeKameras(kameras, fehler);
-  if (code == 401) { angemeldet = false; return false; }
-  if (code != 200 || kameras.empty()) {
-    zeigeSeite(ui::ICON_FEHLER, "Keine Kameras gefunden", fehler);
+  angemeldet = true;
+  if (kamerasGeladen) return;
+  if (netz.code == 401) { angemeldet = false; return; }
+  if (netz.code != 200 || netz.liste.empty()) {
+    zeigeSeite(ui::ICON_FEHLER, "Keine Kameras gefunden", netz.fehler);
     naechsterVersuch = millis() + 10000;
-    return false;
+    return;
   }
+  kameras = netz.liste;
   zustaende.assign(kameras.size(), KameraZustand());
   kameraIndex = 0;
   kamerasGeladen = true;
-  if (alleAus()) { oeffneAus(RUHE); return false; }
+  if (alleAus()) { oeffneAus(RUHE); return; }
   zeichneKameraKopf();
   zeichneFuss();
-  return true;
 }
 
 // Nimmt notfalls einen kleineren Puffer, wenn der Speicher knapp ist
@@ -1057,65 +1190,24 @@ bool holeJpgPuffer() {
   return false;
 }
 
-void kameraSchritt() {
-  if (kamerasGeladen) {
-    if (mitteSeit) {                 // Mitte ist gedrückt: kurz warten, ob sie gehalten wird
-      if (millis() - mitteSeit >= 300 && haltekreis()) oeffneAus(GEHT_AUS);
-      return;
-    }
-    if (tasteB) {
-      tasteA = tasteB = tasteC = false;
-      oeffneEinstellungen();
-      return;
-    }
-    if (tasteA || tasteC) {
-      int n = kameras.size();
-      kameraIndex = (kameraIndex + (tasteC ? 1 : -1) + n) % n;
-      kopfFehler = "";
-      M5.Display.fillRect(0, BILD_Y, 320, BILD_H, F_HINTERGRUND);
-      zeichneKameraKopf();
-      letztesBild = 0;
-      startSumme = 0;
-      startLive = false;
-      seite.titel = "";
-      starteTon();                   // Ton folgt der gezeigten Kamera
-    }
-  }
-  tasteA = tasteB = tasteC = false;
-  if (!bereiteVor()) return;
+bool startetNoch() { return !startLive && startSeit && millis() - startSeit < 20000; }
 
-  if (!jpgPuffer) {                  // wurde für die Einstellungen freigegeben
-    if (tonAn && !steuerungFertig()) return;   // erst muss die Kamera-Verbindung zu sein
-    if (!holeJpgPuffer()) return;
-  }
-  if (!kamera().an) {
-    zeigeSeite(ui::ICON_KAMERA, "Kamera ist aus", "In Frigate abgeschaltet");
-    gleicheAb();
-    return;
-  }
-  // Ladeseite nur bis zum ersten echten Bild, danach nie wieder (sonst flackert es)
-  bool startet = !startLive && startSeit && millis() - startSeit < 20000;
-  if (startet) {
-    zeigeSeite(ui::ICON_KAMERA, "Kamera startet", "Einen Moment …", true);
-    if (startSumme && millis() - letztesBild < 400) return;      // Anzeige dreht sich flüssig weiter
-  }
-  if (letztesBild && millis() - letztesBild < BILD_ABSTAND_MS) return;
-
+// Zeigt das im Hintergrund geladene Bild
+void bildErgebnis() {
   static uint32_t alteSumme = 0;
   static int abfragen = 0, bilder = 0;
   static unsigned long seit = 0, letzteAenderung = 0;
   bool erstes = !letztesBild;
-  int code;
-  String fehler;
-  size_t laenge = frigate::ladeBild(kamera().name, BILD_H, jpgPuffer, jpgGroesse, code, fehler, pruefeTasten);
+  const size_t laenge = netz.laenge;
+  const int code = netz.code;
+  const String& fehler = netz.fehler;
   letztesBild = millis();
-  if (tasteA || tasteB || tasteC || mitteSeit) { if (erstes) letztesBild = 0; return; }   // Bild ist schon überholt
 
   if (laenge > 0) {
     abfragen++;
     uint32_t summe = esp_rom_crc32_le(0, jpgPuffer, laenge);
     // Nach dem Einschalten schickt Frigate erst ein Standbild. Erst wenn sich etwas ändert, ist es live
-    if (startet && (!startSumme || summe == startSumme)) { startSumme = summe; return; }
+    if (startetNoch() && (!startSumme || summe == startSumme)) { startSumme = summe; return; }
     startLive = true;
     bool seiteWeg = seite.titel.length();
     if (seiteWeg) { seite.titel = ""; M5.Display.fillRect(0, BILD_Y, 320, BILD_H, F_HINTERGRUND); }
@@ -1149,6 +1241,75 @@ void kameraSchritt() {
   }
 }
 
+void kameraSchritt() {
+  if (kamerasGeladen) {
+    if (mitteSeit) {                 // Mitte ist gedrückt: kurz warten, ob sie gehalten wird
+      if (millis() - mitteSeit >= 300 && haltekreis()) oeffneAus(GEHT_AUS);
+      return;
+    }
+    if (tasteB) {
+      tasteA = tasteB = tasteC = false;
+      oeffneEinstellungen();
+      return;
+    }
+    if (tasteA || tasteC) {
+      int n = kameras.size();
+      kameraIndex = (kameraIndex + (tasteC ? 1 : -1) + n) % n;
+      kopfFehler = "";
+      M5.Display.fillRect(0, BILD_Y, 320, BILD_H, F_HINTERGRUND);
+      zeichneKameraKopf();
+      letztesBild = 0;
+      bildNr++;                      // ein noch ladendes Bild der alten Kamera verwerfen
+      startSumme = 0;
+      startLive = false;
+      seite.titel = "";
+      starteTon();                   // Ton folgt der gezeigten Kamera
+    }
+  }
+  tasteA = tasteB = tasteC = false;
+  if (!bereiteVor()) return;
+
+  if (!jpgPuffer) {                  // wurde für die Einstellungen freigegeben
+    if (tonAn && !steuerungFertig()) return;   // erst muss die Kamera-Verbindung zu sein
+    if (!holeJpgPuffer()) return;
+  }
+  if (!kamera().an) {
+    zeigeSeite(ui::ICON_KAMERA, "Kamera ist aus", "In Frigate abgeschaltet");
+    gleicheAb();
+    return;
+  }
+  // Ladeseite nur bis zum ersten echten Bild, danach nie wieder (sonst flackert es)
+  if (startetNoch()) {
+    zeigeSeite(ui::ICON_KAMERA, "Kamera startet", "Einen Moment …", true);
+    if (startSumme && millis() - letztesBild < 400) return;      // Anzeige dreht sich flüssig weiter
+  }
+  if (letztesBild && millis() - letztesBild < BILD_ABSTAND_MS) return;
+
+  starteNetz(N_BILD);
+}
+
+// Holt fertige Ergebnisse aus dem Hintergrund ab
+void netzSchritt() {
+  raeumeAufWennFrei();
+  if (!netzOffen || netzLaeuft) return;
+  netzOffen = false;
+  if (netz.art == N_VERBINDEN) verbindenErgebnis();
+  else if (netz.art == N_ABGLEICH) abgleichErgebnis();
+  else if (netz.nr == bildNr && ansicht == KAMERA && strom != STANDBY && !mitteSeit) bildErgebnis();
+}
+
+// Der ESP32 verbindet sich meist selbst wieder. Klappt das nicht, von vorn anfangen
+void wlanSchritt() {
+  static unsigned long wegSeit = 0;
+  if (WiFi.status() == WL_CONNECTED || !zugang.wlanName.length()) { wegSeit = 0; return; }
+  if (!wegSeit) wegSeit = max(1UL, millis());
+  if (millis() - wegSeit < 20000) return;
+  wegSeit = max(1UL, millis());
+  Serial.println("WLAN: neuer Versuch");
+  WiFi.disconnect();
+  WiFi.begin(zugang.wlanName.c_str(), zugang.wlanPasswort.c_str());
+}
+
 // ---------- Update über WLAN ----------
 
 int updateProzent = 0;
@@ -1162,6 +1323,17 @@ void maleUpdate() {
   if (updateProzent > 2) ui::rund(60, 184, 2.0f * updateProzent, 6, 3, F_AKZENT);
 }
 
+// Ergebnis einer Suche von Hand melden. Gibt es ein Update, startet es von selbst
+void sucheSchritt() {
+  if (!suchtUpdate) return;
+  letzteTaste = millis();            // so lange anbleiben
+  auto s = fernupdate::suchstand();
+  if (s == fernupdate::SUCHT) return;
+  suchtUpdate = false;
+  if (s == fernupdate::AKTUELL) toast(fernupdate::versionKurz() + " ist aktuell", false);
+  else toast(s == fernupdate::KEINE_ANTWORT ? "Raspi antwortet nicht" : "Suche hat nicht geklappt", true);
+}
+
 void updateAnzeige(int prozent) {
   if (prozent < 0) {                 // fehlgeschlagen: normal weiterlaufen
     if (kamerasGeladen && alleAus()) { M5.Display.fillScreen(F_HINTERGRUND); oeffneAus(RUHE); return; }
@@ -1169,14 +1341,15 @@ void updateAnzeige(int prozent) {
     starteTon();
     return;
   }
+  suchtUpdate = false;
   updateProzent = prozent;
+  lebtSeit = millis();
   letzteTaste = millis();
   if (strom != WACH) wecke();        // das Update soll man sehen
   if (prozent > 0) { ui::male(56, 180, 208, 14, F_HINTERGRUND, maleUpdate); return; }
   ton::hoere("");                    // Speicher und Leitung für das Update frei machen
-  frigate::trennen();
-  free(jpgPuffer);
-  jpgPuffer = nullptr;
+  trenneFrigate(true);
+  for (unsigned long t = millis(); netzAufraeumen && millis() - t < 5000; delay(5)) raeumeAufWennFrei();
   toastText = "";
   seite.titel = "";
   ui::male(0, 0, 320, 240, F_HINTERGRUND, maleUpdate);
@@ -1200,6 +1373,33 @@ void testfoto() {
 
 // ---------- Programm ----------
 
+String haenger = "keiner";            // letzter Neustart durch den Wächter, bleibt gespeichert
+
+void ladeHaenger() {
+  Preferences p;
+  p.begin("geraet", false);
+  if (haengerMarke == HAENGER_MARKE) {
+    int anzahl = p.getInt("hanzahl", 0) + 1;
+    p.putInt("hanzahl", anzahl);
+    p.putString("haenger", String(anzahl) + "x, zuletzt Ort " + String(haengerOrt));
+  }
+  haengerMarke = 0;
+  haenger = p.isKey("haenger") ? p.getString("haenger") : String("keiner");
+  p.end();
+  Serial.printf("Haenger: %s\n", haenger.c_str());
+}
+
+// Zusätzliche Angaben für http://<Adresse>/version, zur Fehlersuche ohne Kabel
+String diagnose() {
+  char t[220];
+  snprintf(t, sizeof(t), ",\"akku\":%d,\"akkuchip\":\"%02x %02x %02x\",\"wlan\":%d,\"speicher\":\"%u/%u\","
+           "\"stau\":\"%lu ms, Ort %d\",\"haenger\":\"%s\"", akku,
+           M5.In_I2C.readRegister8(0x75, 0x70, 400000), M5.In_I2C.readRegister8(0x75, 0x71, 400000),
+           M5.In_I2C.readRegister8(0x75, 0x78, 400000), WiFi.RSSI(), (unsigned)ESP.getFreeHeap(),
+           (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT), stauMs, stauOrt, haenger.c_str());
+  return t;
+}
+
 void setup() {
   Serial.begin(115200);
   auto cfg = M5.config();
@@ -1207,6 +1407,7 @@ void setup() {
   M5.begin(cfg);
   // Akku-Chip soll den Ausgang immer anlassen: beim Abziehen von USB und bei wenig Last (Display aus)
   M5.Power.Ip5306.setPowerBoostKeepOn(true);
+  M5.Power.Ip5306.setChargeCurrent(LADESTROM_MA, nullptr);
   M5.Display.setBrightness(0);
   const esp_timer_create_args_t uhr = { .callback = blendeSchritt, .name = "helligkeit" };
   esp_timer_handle_t timer;
@@ -1218,20 +1419,24 @@ void setup() {
 
   ladeZugang();
   ladeAusZeit();
+  ladeHaenger();
+  akkustand::lade();
   ui::begin();
   holeJpgPuffer();
   xTaskCreatePinnedToCore(steuerTask, "steuer", 10240, nullptr, 1, &steuerTaskHandle, 0);
+  xTaskCreatePinnedToCore(netzTask, "netz", 10240, nullptr, 1, &netzTaskHandle, 0);
   if (zugang.wlanName.length()) {
     WiFi.setHostname(zugang.geraetName.c_str());
     WiFi.mode(WIFI_STA);
     WiFi.setSleep(false);            // flüssigere Bilder und Ton
     WiFi.begin(zugang.wlanName.c_str(), zugang.wlanPasswort.c_str());
   }
-  fernupdate::begin(updateAnzeige);
+  fernupdate::begin(updateAnzeige, diagnose);
   Serial.println("Gestartet");
 }
 
 void loop() {
+  betrete(O_TASTEN);
   pruefeTasten();
   while (Serial.available()) {
     char ch = Serial.read();
@@ -1241,6 +1446,9 @@ void loop() {
     if (ch == 'N' && !beschaeftigt) starteBefehl(B_NACHT, kameras[0].ip, reolink::NACHT_AUTO);
     if (ch == 'H') { testHalten = true; mitteSeit = millis(); }
     if (ch == 'h') testHalten = false;
+    if (ch == 'W') testStau = true;
+    if (ch == 'G') for (;;) delay(100);   // Hänger, um den Wächter zu testen
+    if (ch == 'V') Serial.println(diagnose());
     if (ch == 'R') for (int r : {0, 1, 2, 0x20, 0x21, 0x22, 0x23, 0x24, 0x70, 0x71, 0x78})
       Serial.printf("Akku-Chip %02x = %02x\n", r, M5.In_I2C.readRegister8(0x75, r, 400000));
     if (ch == 'T') letzteTaste -= 57000;                 // Zeit vorspulen
@@ -1253,10 +1461,18 @@ void loop() {
     if (ch == 'B' && tasteZaehlt()) tasteB = true;
     if (ch == 'C' && tasteZaehlt()) tasteC = true;
   }
+  betrete(O_SERVER);
   fernupdate::schritt();
+  sucheSchritt();
+  wlanSchritt();
+  betrete(O_AKKU);
   pruefeAkku();
+  betrete(O_BEFEHLE);
   steuerSchritt();
+  betrete(O_STROM);
   stromSchritt();
+  betrete(O_ANZEIGE);
+  netzSchritt();
   if (strom == STANDBY) { delay(10); return; }
   if (toastText.length() && (long)(millis() - toastBis) > 0) toastWeg();
   if (ansicht == KAMERA) kameraSchritt();

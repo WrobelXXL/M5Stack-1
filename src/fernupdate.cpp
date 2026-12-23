@@ -5,7 +5,6 @@
 #include <esp_ota_ops.h>
 #include <SHA2Builder.h>
 #include <HMACBuilder.h>
-#include <M5Unified.h>
 #include "version_auto.h"
 #include "zugang.h"
 
@@ -17,6 +16,7 @@ namespace fernupdate {
 
 static WebServer server(80);
 static void (*anzeige)(int) = nullptr;
+static String (*diagnose)() = nullptr;
 static String einmal;                // Einmal-Zahl, gilt für genau einen Versuch
 static String fehler;                // "" = alles gut
 static bool laeuft = false, fertig = false;
@@ -38,6 +38,24 @@ static bool gleich(const String& a, const String& b) {   // immer gleich lange D
   return u == 0;
 }
 
+static Suche stand = NICHTS;
+static unsigned long suchtSeit = 0;
+
+void suche() { stand = SUCHT; suchtSeit = millis(); }
+
+Suche suchstand() {
+  if (stand == SUCHT && millis() - suchtSeit > 40000) stand = KEINE_ANTWORT;
+  Suche s = stand;
+  if (s != SUCHT) stand = NICHTS;
+  return s;
+}
+
+// Antwort des Verteilers auf eine Suche. Ändert nur die Anzeige, darum ohne Passwort
+static void ergebnis() {
+  if (stand == SUCHT) stand = server.arg("ergebnis") == "aktuell" ? AKTUELL : FEHLGESCHLAGEN;
+  server.send(200, "text/plain", "ok");
+}
+
 // Warum das Gerät zuletzt gestartet ist, hilft bei der Fehlersuche
 static const char* startgrund() {
   switch (esp_reset_reason()) {
@@ -54,13 +72,10 @@ static void version() {
   uint8_t z[16];
   esp_fill_random(z, sizeof z);
   einmal = hex(z, sizeof z);
-  char chip[12];                       // Zustand des Akku-Chips: Register Laden, Voll, Stand
-  snprintf(chip, sizeof(chip), "%02x %02x %02x", M5.In_I2C.readRegister8(0x75, 0x70, 400000),
-           M5.In_I2C.readRegister8(0x75, 0x71, 400000), M5.In_I2C.readRegister8(0x75, 0x78, 400000));
   server.send(200, "application/json",
     "{\"name\":\"" + zugang.geraetName + "\",\"version\":\"" FIRMWARE_VERSION "\",\"gebaut\":" + FIRMWARE_ZEIT +
     ",\"bereit\":" + (zugang.updatePasswort.length() ? "true" : "false") + ",\"startgrund\":\"" + startgrund() + "\",\"laeuft\":" + String(millis() / 1000) +
-    ",\"akkuchip\":\"" + chip + "\"" +
+    (stand == SUCHT && millis() - suchtSeit < 40000 ? ",\"sucht\":true" : "") + diagnose() +
     ",\"einmal\":\"" + einmal + "\"}");
 }
 
@@ -98,6 +113,7 @@ static void daten() {                // wird für jedes Stück des Uploads aufge
       groesse = server.clientContentLength();
       if (!erlaubt()) { abbruch("Passwort stimmt nicht"); return; }
       laeuft = true;
+      stand = NICHTS;                // die Suche ist damit beantwortet
       sha.begin();
       prozent = 0;
       anzeige(0);
@@ -136,7 +152,8 @@ static void antwort() {
   ESP.restart();
 }
 
-void begin(void (*a)(int)) {
+void begin(void (*a)(int), String (*d)()) {
+  diagnose = d;
   anzeige = a;
 #ifdef TEST_PASSWORT
   zugang.updatePasswort = TEST_PASSWORT;   // nur in der Testversion, wird nicht gespeichert
@@ -145,6 +162,7 @@ void begin(void (*a)(int)) {
   static const char* kopf[] = { "X-Signatur", "X-Sha256" };
   server.collectHeaders(kopf, 2);
   server.on("/version", HTTP_GET, version);
+  server.on("/stand", HTTP_GET, ergebnis);
   server.on("/update", HTTP_POST, antwort, daten);
 }
 

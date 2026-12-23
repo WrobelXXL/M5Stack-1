@@ -25,6 +25,7 @@ Der erste Tastendruck macht nur das Display wieder hell. Ist der Ton an, bleibt 
 an und spielt bei dunklem Display weiter. Ausgeschaltet kommen keine Updates an, sie folgen nach dem
 Einschalten. Die Zeit lässt sich in den Einstellungen auf Seite 2 unter „Ausschalten“ ändern
 (1, 5, 15, 30 Minuten oder Nie) und bleibt gespeichert. Dort steht auch die Version, z. B. `v3`.
+Ein Druck darauf lässt den Raspi sofort nach einem Update suchen, sonst kommt es von selbst.
 
 ## Programm ändern
 
