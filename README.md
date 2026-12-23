@@ -1,7 +1,8 @@
 # Kameramonitor für M5Stack
 
 Zeigt die Kameras eines Frigate-Servers auf einem M5Stack Basic v2.7.
-Alle Geräte (M5Stack-1, M5Stack-2 …) bekommen dieses eine Programm.
+Alle Geräte (M5Stack-1, M5Stack-2 …) bekommen dieses eine Programm. Es läuft auch
+[im Browser](#im-browser), am PC und am Handy.
 
 | Taste | Kamera-Ansicht | Einstellungen |
 |---|---|---|
@@ -35,6 +36,8 @@ Ein Druck darauf lässt den Raspi sofort nach einem Update suchen, sonst kommt e
    auf dem Raspi spielt es über WLAN auf alle Geräte auf. Sie zeigen dabei „Update wird installiert“.
 
 Stürzt eine neue Version in den ersten 30 Sekunden ab, startet der M5Stack wieder die alte.
+Hängt das Programm länger als 15 Sekunden, startet das Gerät neu und merkt sich die Stelle
+(`http://<Adresse>/version`, Feld `haenger`).
 
 Zum schnellen Ausprobieren ohne GitHub, mit USB-Kabel: `python -m platformio run -t upload`
 
@@ -55,9 +58,18 @@ Genauso geht es, wenn sich später ein Passwort ändert.
    Der Name wird wie die Zugangsdaten im Gerät gespeichert.
 2. Das Gerät im Repo `M5Stack-deploy` eintragen (siehe dort).
 
+## Im Browser
+
+Jeder Push baut dasselbe Programm zusätzlich für Linux. Auf dem Raspi startet es
+[M5Stack-API](https://github.com/WrobelXXL/M5Stack-API), angezeigt und bedient wird es über
+[M5Stack-Web](https://github.com/WrobelXXL/M5Stack-Web). `src/` bleibt dafür unverändert: Der Ordner `web/`
+ersetzt nur Bildschirm, Tasten, Lautsprecher, WLAN und Speicher. Benutzt `src/` eine neue Funktion der
+M5Stack- oder Arduino-Bibliothek, muss sie auch in `web/ersatz/` stehen. Ausprobieren:
+`docker build -f web/Dockerfile --output ziel .`
+
 ## Aufbau
 
-`src/main.cpp` Bedienung · `ui` Zeichnen · `frigate` Bilder · `ton` Live-Ton · `reolink` Licht,
+`src/main.cpp` Bedienung · `akku` Ladestand in Prozent · `ui` Zeichnen · `frigate` Bilder · `ton` Live-Ton · `reolink` Licht,
 Nachtsicht, Alarm · `zugang` gespeicherte Zugangsdaten · `fernupdate` Update über WLAN ·
 `src/grafik.cpp` Icons und Schrift, erzeugt von `werkzeuge/erzeuge_grafik.py`
 

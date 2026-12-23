@@ -1,0 +1,7 @@
+*
+!include
+!src
+!web
+!lib
+# Zugangsdaten dürfen nie in ein Programm geraten, das weitergegeben wird
+include/*_daten.h

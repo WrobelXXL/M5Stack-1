@@ -1,6 +1,7 @@
-# Baut bei jedem Hochladen auf main das Programm und legt es als Release ab.
-# Der Verteiler (Repo M5Stack-deploy, läuft in Coolify auf dem Raspi) sieht das
-# neue Release und spielt es über WLAN auf den M5Stack auf.
+# Baut bei jedem Hochladen auf main das Programm und legt es als Release ab, immer in derselben Version für
+#  - den M5Stack:     firmware.bin, der Verteiler (Repo M5Stack-deploy) spielt es über WLAN auf
+#  - den Web-M5Stack: m5stack-web-arm64 / -amd64, die API (Repo M5Stack-API) holt es sich
+# Klappt einer der Bauten nicht, gibt es kein Release: beide bleiben auf demselben Stand.
 name: Deploy
 
 on:
@@ -10,13 +11,16 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency: deploy
 
 jobs:
-  bauen:
+  geraet:
     runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      gebaut: ${{ steps.version.outputs.gebaut }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -31,24 +35,64 @@ jobs:
           restore-keys: pio-${{ hashFiles('platformio.ini') }}-
 
       - name: Version festlegen
+        id: version
         run: |
-          echo "FIRMWARE_VERSION=${GITHUB_RUN_NUMBER}-${GITHUB_SHA::7}" >> "$GITHUB_ENV"
-          echo "FIRMWARE_ZEIT=$(date +%s)" >> "$GITHUB_ENV"
+          VERSION="${GITHUB_RUN_NUMBER}-${GITHUB_SHA::7}"
+          ZEIT=$(date +%s)
+          printf 'FIRMWARE_VERSION=%s\nFIRMWARE_ZEIT=%s\n' "$VERSION" "$ZEIT" >> "$GITHUB_ENV"
+          printf 'version=%s\ngebaut=%s\n' "$VERSION" "$ZEIT" >> "$GITHUB_OUTPUT"
 
       - name: Programm bauen
         run: |
           pip install platformio==6.2.*
           platformio run -e m5stack-basic
+          cp .pio/build/m5stack-basic/firmware.bin .
 
+      - uses: actions/upload-artifact@v4
+        with:
+          name: geraet
+          path: firmware.bin
+
+  web:
+    strategy:
+      matrix:
+        include:
+          - { art: arm64, rechner: ubuntu-24.04-arm }   # Raspberry Pi
+          - { art: amd64, rechner: ubuntu-latest }      # normaler PC
+    runs-on: ${{ matrix.rechner }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Programm bauen
+        run: |
+          docker build -f web/Dockerfile --build-arg VERSION="${GITHUB_RUN_NUMBER}-${GITHUB_SHA::7}" --output ziel .
+          mv ziel/m5stack-web "m5stack-web-${{ matrix.art }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: web-${{ matrix.art }}
+          path: m5stack-web-${{ matrix.art }}
+
+  release:
+    needs: [geraet, web]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
       - name: Als Release ablegen
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.geraet.outputs.version }}
+          GEBAUT: ${{ needs.geraet.outputs.gebaut }}
         run: |
           TAG="v${GITHUB_RUN_NUMBER}"
-          cp .pio/build/m5stack-basic/firmware.bin .
-          SUMME=$(sha256sum firmware.bin | cut -d' ' -f1)
-          printf '{"version":"%s","tag":"%s","gebaut":%s,"sha256":"%s"}\n' \
-            "$FIRMWARE_VERSION" "$TAG" "$FIRMWARE_ZEIT" "$SUMME" > version.json
-          gh release create "$TAG" firmware.bin version.json \
-            --target "$GITHUB_SHA" --title "Version $FIRMWARE_VERSION" \
+          summe() { sha256sum "$1" | cut -d' ' -f1; }
+          printf '{"version":"%s","tag":"%s","gebaut":%s,"sha256":"%s","web":{"arm64":"%s","amd64":"%s"}}\n' \
+            "$VERSION" "$TAG" "$GEBAUT" "$(summe firmware.bin)" \
+            "$(summe m5stack-web-arm64)" "$(summe m5stack-web-amd64)" > version.json
+          cat version.json
+          gh release create "$TAG" firmware.bin m5stack-web-arm64 m5stack-web-amd64 version.json \
+            --target "$GITHUB_SHA" --title "Version $VERSION" \
             --notes "Automatisch gebaut aus $GITHUB_SHA"
