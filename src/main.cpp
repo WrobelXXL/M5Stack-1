@@ -10,8 +10,8 @@
 #include <M5Unified.h>
 #include <WiFi.h>
 #include <esp_rom_crc.h>
-#include <esp_sleep.h>
 #include <esp_timer.h>
+#include <Preferences.h>
 #include <atomic>
 #include <vector>
 #include "zugang.h"
@@ -43,9 +43,8 @@ const int BILD_Y = 28, BILD_H = 180, FUSS_Y = 208;
 const unsigned long BILD_ABSTAND_MS = 30;   // Pause zwischen zwei Abfragen
 const size_t JPG_MAX = 32 * 1024, JPG_MIN = 12 * 1024;   // Bildpuffer; ein Bild hat etwa 5 KB
 const unsigned long HALTEN_MS = 2000;       // Mitte so lange halten: alle Kameras aus
-const unsigned long DUNKEL_NACH_MS = 60000;      // so lange ohne Tastendruck: abdunkeln
-const unsigned long AUS_NACH_MS = 10000;         // danach noch so lange: Display aus
-const unsigned long TIEFSCHLAF_NACH_MS = 300000; // nur auf Akku, so lange nach Display aus
+const int AUS_MINUTEN[] = { 1, 5, 15, 30, 0 };   // zur Wahl: so lange ohne Tastendruck, dann abdunkeln. 0 = nie
+const unsigned long AUS_NACH_MS = 10000;         // danach noch so lange: auf Akku ganz aus, am Kabel nur das Display
 const unsigned long ALARM_FRIST_MS = 4000;  // so lange gilt der erste Druck
 
 // ---------- Zustand ----------
@@ -94,8 +93,9 @@ bool amAkku = false;                 // kein USB-Strom
 
 enum Strom { WACH, DUNKEL, STANDBY };
 Strom strom = WACH;
-bool schlaeft = false;               // Display und WLAN sind heruntergefahren
+bool displayAus = false;
 unsigned long letzteTaste = 0;
+int ausWahl = 0;                     // Platz in AUS_MINUTEN, bleibt nach einem Neustart gespeichert
 
 // Weiches Überblenden der Helligkeit. Läuft über einen Timer, damit es auch während
 // eines Bild-Downloads gleichmäßig bleibt
@@ -366,7 +366,10 @@ void steuerSchritt() {
 
 // ---------- Einstellungsfenster ----------
 
-enum Karte { K_ZURUECK, K_LICHT, K_NACHT, K_TON, K_ALARM, K_ANZAHL };
+enum Karte { K_ZURUECK, K_LICHT, K_NACHT, K_TON, K_ALARM, K_AUS, K_VERSION, K_ANZAHL };
+// Seite 1: die gezeigte Kamera, Seite 2: das Gerät selbst
+int seiteVon(int k) { return k >= K_AUS; }
+float seitePos = 0;                  // 0 = Seite 1, 1 = Seite 2, dazwischen wird gewischt
 int auswahl = K_ZURUECK;
 unsigned long alarmSeit = 0;         // erster Druck auf Alarm, 0 = nicht gedrückt
 float fokus[K_ANZAHL];               // 0..1, läuft beim Wechseln weich mit
@@ -378,11 +381,13 @@ int wertVon(int k) {                 // -1 = noch unbekannt
     case K_LICHT: return wirdGesendet(B_LICHT) ? (wunsch[B_LICHT].offen ? wunsch[B_LICHT].wert : auftrag.wert) : zustand().licht;
     case K_NACHT: return wirdGesendet(B_NACHT) ? (wunsch[B_NACHT].offen ? wunsch[B_NACHT].wert : auftrag.wert) : zustand().nacht;
     case K_TON:   return tonAn;
+    case K_AUS:   return ausWahl;
     default:      return 0;
   }
 }
 
 bool istAn(int k) {
+  if (seiteVon(k)) return false;
   return k == K_NACHT ? wertVon(k) == reolink::NACHT_AN : k == K_ALARM ? alarmSeit > 0 : wertVon(k) == 1;
 }
 
@@ -391,7 +396,12 @@ bool arbeitet(int k) {
       || (k == K_ALARM && wirdGesendet(B_ALARM)) || (k == K_TON && tonAn && ton::verbindet());
 }
 
-void kartenplatz(int k, int& x, int& y) { x = (k - 1) % 2 ? 164 : 10; y = (k - 1) / 2 ? 124 : 42; }
+void kartenplatz(int k, int& x, int& y) {
+  int platz = k - (seiteVon(k) ? K_AUS : K_LICHT);
+  float t = seitePos * seitePos * (3 - 2 * seitePos);     // sanft anfahren und bremsen
+  x = (platz % 2 ? 164 : 10) + lroundf((seiteVon(k) - t) * 320);
+  y = platz / 2 ? 124 : 42;
+}
 const int KARTE_B = 146, KARTE_H = 74;
 
 void maleKopf() {
@@ -401,13 +411,14 @@ void maleKopf() {
   ui::symbol(ui::ICON_ZURUECK, 25, 19, farbe);
   ui::text(ui::SCHRIFT_KLEIN, "Zurück", 40, 19, farbe);
   int rechts = maleAkku(310, 19);
-  ui::text(ui::SCHRIFT_NORMAL, kameraName(), akku < 0 ? rechts : rechts - 14, 19, F_TEXT, ui::RECHTS);
+  ui::text(ui::SCHRIFT_NORMAL, seiteVon(auswahl) ? zugang.geraetName : kameraName(),
+           akku < 0 ? rechts : rechts - 14, 19, F_TEXT, ui::RECHTS);
 }
 
 int maleK;                           // welche Karte maleKarte() zeichnen soll
 void maleKarte() {
-  static const char* TITEL[] = { "", "Licht", "Nachtsicht", "Ton", "Alarm" };
-  static const uint16_t FARBE[] = { 0, F_LICHT, F_NACHT, F_TON, F_ALARM };
+  static const char* TITEL[] = { "", "Licht", "Nachtsicht", "Ton", "Alarm", "Ausschalten", "Version" };
+  static const uint16_t FARBE[] = { 0, F_LICHT, F_NACHT, F_TON, F_ALARM, F_AKZENT, F_AKZENT };
   const int k = maleK;
   int x, y;
   kartenplatz(k, x, y);
@@ -421,7 +432,9 @@ void maleKarte() {
   ui::kreis(x + 29, y + 27, 17, ui::mische(ui::mische(F_FLAECHE, F_NEBEN, fokus[k] * 0.2f), FARBE[k], schalter[k]));
   const ui::Symbol& icon = k == K_LICHT ? (istAn(k) ? ui::ICON_LICHT_AN : ui::ICON_LICHT_AUS)
                          : k == K_NACHT ? ui::ICON_NACHT
-                         : k == K_TON   ? (istAn(k) ? ui::ICON_TON_AN : ui::ICON_TON_AUS) : ui::ICON_ALARM;
+                         : k == K_TON   ? (istAn(k) ? ui::ICON_TON_AN : ui::ICON_TON_AUS)
+                         : k == K_AUS   ? ui::ICON_UHR
+                         : k == K_VERSION ? ui::ICON_INFO : ui::ICON_ALARM;
   ui::symbol(icon, x + 29, y + 27, ui::mische(F_TEXT, F_HINTERGRUND, schalter[k]));
   ui::text(ui::SCHRIFT_FETT, k == K_ALARM && alarmSeit ? "Bestätigen" : TITEL[k], x + 13, y + 58, F_TEXT);
 
@@ -433,6 +446,14 @@ void maleKarte() {
       ui::rund(rx - 60, my - 2, 60, 4, 2, ui::mische(grund, F_TEXT, 0.25f));
       if (rest > 0.07f) ui::rund(rx - 60, my - 2, 60 * rest, 4, 2, F_TEXT);
     } else if (arbeitet(k)) ui::ladekreis(rx - 12, my, 7, F_NEBEN);
+    return;
+  }
+  if (seiteVon(k)) {
+    int minuten = AUS_MINUTEN[ausWahl];
+    String t = k == K_VERSION ? fernupdate::versionKurz() : minuten ? String(minuten) + " Min" : String("Nie");
+    int b = max(44, ui::textBreite(ui::SCHRIFT_KLEIN, t) + 20);
+    if (k == K_AUS) ui::rund(rx - b, my - 11, b, 22, 11, F_FLAECHE);   // nur was man ändern kann, sieht wie ein Knopf aus
+    ui::text(ui::SCHRIFT_KLEIN, t, rx - (k == K_AUS ? b / 2 : 4), my, F_TEXT, k == K_AUS ? ui::MITTE : ui::RECHTS);
     return;
   }
   int wert = wertVon(k);
@@ -459,11 +480,27 @@ void maleKarte() {
   if (arbeitet(k)) ui::ladekreis(links - 14, my, 6, F_NEBEN);
 }
 
+// Alle Karten samt Seitenpunkten, für das Wischen zwischen den Seiten
+void maleKarten() {
+  for (int k = K_LICHT; k < K_ANZAHL; k++) {
+    int x, y;
+    kartenplatz(k, x, y);
+    maleK = k;
+    if (x > -KARTE_B && x < 320) maleKarte();
+  }
+  for (int i = 0; i < 2; i++)
+    ui::kreis(155 + i * 10, 203, 2.5f, ui::mische(F_FLAECHE, F_TEXT, i ? seitePos : 1 - seitePos));
+}
+
 // Malt nur die Teile neu, die sich seit dem letzten Mal sichtbar geändert haben
 void zeichneEinstellungen(bool alles) {
   static unsigned long zuletzt = 0;
   float dt = min(50UL, millis() - zuletzt);
   zuletzt = millis();
+  const float zielSeite = seiteVon(auswahl);
+  const bool wischt = !alles && seitePos != zielSeite;
+  if (alles) seitePos = zielSeite;
+  else seitePos += constrain(zielSeite - seitePos, -dt / 220, dt / 220);
   for (int k = 0; k < K_ANZAHL; k++) {
     auto laufe = [&](float& w, bool an, float dauer) {
       w = alles ? an : an ? min(1.0f, w + dt / dauer) : max(0.0f, w - dt / dauer);
@@ -475,14 +512,17 @@ void zeichneEinstellungen(bool alles) {
     uint32_t kennzahl = (uint32_t)(fokus[k] * 31) | (uint32_t)(schalter[k] * 31) << 5
                       | (uint32_t)(wertVon(k) + 1) << 10 | (uint32_t)zustand().fehler << 13
                       | (uint32_t)(alarmSeit > 0) << 14 | (bewegt ? (millis() / 25) << 16 | 1u << 15 : 0);
+    if (k == K_ZURUECK) kennzahl = kennzahl << 1 | seiteVon(auswahl);
     if (!alles && kennzahl == gemalt[k]) continue;
     gemalt[k] = kennzahl;
     if (k == K_ZURUECK) { ui::male(0, 0, 320, 38, F_HINTERGRUND, maleKopf); continue; }
+    if (alles || wischt || seiteVon(k) != seiteVon(auswahl)) continue;
     int x, y;
     maleK = k;
     kartenplatz(k, x, y);
     ui::male(x, y, KARTE_B, KARTE_H, F_HINTERGRUND, maleKarte);
   }
+  if (alles || wischt) ui::male(0, 40, 320, 167, F_HINTERGRUND, maleKarten);
 }
 
 void maleKameraKopf();
@@ -525,6 +565,16 @@ void druecke(int k) {
     else toastWeg();
     return;
   }
+  if (k == K_AUS) {
+    ausWahl = (ausWahl + 1) % (sizeof(AUS_MINUTEN) / sizeof(AUS_MINUTEN[0]));
+    Preferences p;
+    p.begin("geraet", false);
+    p.putUShort("ausmin", AUS_MINUTEN[ausWahl]);
+    p.end();
+    Serial.printf("Ausschalten nach %d Min\n", AUS_MINUTEN[ausWahl]);
+    return;
+  }
+  if (k == K_VERSION) { toast("Updates kommen automatisch", false); return; }
   if (!reolink::eingerichtet()) { toast("Kamera-Zugang fehlt", true); return; }
   if (!kamera().ip.length()) { toast("Kamera-Adresse unbekannt", true); return; }
   if (k == K_ALARM) {
@@ -659,14 +709,13 @@ void jpegMasse(const uint8_t* p, size_t laenge, int& b, int& h) {
 // ---------- Helligkeit und Stromsparen ----------
 
 void wecke() {
-  if (schlaeft) {
-    schlaeft = false;
-    setCpuFrequencyMhz(240);
-    WiFi.setSleep(false);
+  if (displayAus) {
+    displayAus = false;
     M5.Display.wakeup();
     letztesBild = 0;
   }
   strom = WACH;
+  toastWeg();
   blende(normaleHelligkeit(), 250);
   Serial.println("Strom: wach");
 }
@@ -679,42 +728,50 @@ bool tasteZaehlt() {
   return false;
 }
 
-void schlafeEin() {
-  schlaeft = true;
-  if (ansicht == EINSTELLUNGEN) schliesseEinstellungen();
-  M5.Display.sleep();
-  if (!tonAn) {                      // wer zuhört, hört auch bei dunklem Display weiter
-    frigate::trennen();
-    WiFi.setSleep(true);
-    setCpuFrequencyMhz(80);
-  }
-}
-
-// Fast alles aus, hält auf Akku am längsten. Die mittlere Taste startet das Gerät wieder
-void tiefschlaf() {
-  Serial.println("Strom: Tiefschlaf");
+// Ganz aus: der Akku-Chip nimmt den Strom weg, sobald der ESP32 schläft.
+// Danach geht das Gerät nur noch mit dem roten Knopf (oder dem USB-Kabel) an
+void ausschalten() {
+  Serial.println("Strom: aus");
   Serial.flush();
   WiFi.disconnect(true);
-  esp_sleep_enable_ext0_wakeup(GPIO_NUM_38, 0);
-  esp_deep_sleep_start();
+  M5.Power.powerOff();
+}
+
+void ladeAusZeit() {
+  Preferences p;
+  p.begin("geraet", false);
+  int minuten = p.getUShort("ausmin", 1);
+  p.end();
+  for (size_t i = 0; i < sizeof(AUS_MINUTEN) / sizeof(AUS_MINUTEN[0]); i++)
+    if (AUS_MINUTEN[i] == minuten) ausWahl = i;
+  Serial.printf("Ausschalten nach %d Min\n", AUS_MINUTEN[ausWahl]);
 }
 
 void stromSchritt() {
   if (ansicht == AUS && ausPhase != RUHE) letzteTaste = millis();   // gerade wird geschaltet
   unsigned long ruhe = millis() - letzteTaste;
-  if (strom == WACH && ruhe > DUNKEL_NACH_MS) {
+  const unsigned long dunkelNach = AUS_MINUTEN[ausWahl] * 60000UL;
+  if (strom == WACH && dunkelNach && ruhe > dunkelNach) {
     strom = DUNKEL;
     blende(normaleHelligkeit() / 6, 700);
     Serial.println("Strom: dunkel");
-  } else if (strom == DUNKEL && ruhe > DUNKEL_NACH_MS + AUS_NACH_MS) {
+    if (amAkku && !tonAn) {
+      toast("Geht gleich aus, an mit rotem Knopf", false);
+      toastBis = millis() + AUS_NACH_MS;
+    }
+  } else if (strom == DUNKEL && ruhe > dunkelNach + AUS_NACH_MS) {
     strom = STANDBY;
     blende(0, 400);
     Serial.println("Strom: Display aus");
-  } else if (strom == STANDBY && !schlaeft && hell == 0) {
-    schlafeEin();
-  } else if (schlaeft && amAkku && !tonAn && !beschaeftigt && fernupdate::bestaetigt()
-             && ruhe > DUNKEL_NACH_MS + AUS_NACH_MS + TIEFSCHLAF_NACH_MS) {
-    tiefschlaf();
+  } else if (strom == STANDBY && !displayAus && hell == 0) {
+    displayAus = true;
+    if (ansicht == EINSTELLUNGEN) schliesseEinstellungen();   // meldet auch die Kamera-Sitzung ab
+    if (!tonAn) frigate::trennen();
+    M5.Display.sleep();
+  } else if (displayAus && amAkku && !tonAn) {   // wer zuhört, hört bei dunklem Display weiter
+    // Erst Kamera-Sitzung schließen und ein neues Update bestätigen, aber nicht ewig darauf warten
+    bool bereit = !beschaeftigt && !sitzungOffen && fernupdate::bestaetigt();
+    if (bereit || ruhe > dunkelNach + AUS_NACH_MS + 60000) ausschalten();
   }
 }
 
@@ -1160,6 +1217,7 @@ void setup() {
   M5.Display.fillScreen(F_HINTERGRUND);
 
   ladeZugang();
+  ladeAusZeit();
   ui::begin();
   holeJpgPuffer();
   xTaskCreatePinnedToCore(steuerTask, "steuer", 10240, nullptr, 1, &steuerTaskHandle, 0);
@@ -1186,7 +1244,6 @@ void loop() {
     if (ch == 'R') for (int r : {0, 1, 2, 0x20, 0x21, 0x22, 0x23, 0x24, 0x70, 0x71, 0x78})
       Serial.printf("Akku-Chip %02x = %02x\n", r, M5.In_I2C.readRegister8(0x75, r, 400000));
     if (ch == 'T') letzteTaste -= 57000;                 // Zeit vorspulen
-    if (ch == 'Z') letzteTaste -= TIEFSCHLAF_NACH_MS;
     if (ch == 'E') { oeffneAus(RUHE); setzePhase(GEHT_AN); kameraWunsch = ECHT_AN; }   // echter Befehl "an"
     if (ch >= '0' && ch <= '4') testAkku = (ch - '0') * 25;
     if (ch == 'L') testAkku += 1000;
@@ -1200,7 +1257,7 @@ void loop() {
   pruefeAkku();
   steuerSchritt();
   stromSchritt();
-  if (schlaeft || strom == STANDBY) { delay(schlaeft && !tonAn ? 30 : 5); return; }
+  if (strom == STANDBY) { delay(10); return; }
   if (toastText.length() && (long)(millis() - toastBis) > 0) toastWeg();
   if (ansicht == KAMERA) kameraSchritt();
   else if (ansicht == AUS) ausSchritt();

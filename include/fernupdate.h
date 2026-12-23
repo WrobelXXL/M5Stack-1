@@ -8,6 +8,7 @@
 namespace fernupdate {
   // anzeige(prozent): 0 = es geht los (Speicher freigeben!), -1 = abgebrochen
   void begin(void (*anzeige)(int prozent));
+  String versionKurz();              // "v3" = drittes Programm von GitHub, "Test" = per USB aufgespielt
   bool bestaetigt();                 // läuft das Programm stabil? Vorher nicht neu starten
   void schritt();                    // regelmäßig in loop() aufrufen
 }

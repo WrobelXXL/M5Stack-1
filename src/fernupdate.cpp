@@ -5,6 +5,7 @@
 #include <esp_ota_ops.h>
 #include <SHA2Builder.h>
 #include <HMACBuilder.h>
+#include <M5Unified.h>
 #include "version_auto.h"
 #include "zugang.h"
 
@@ -53,9 +54,13 @@ static void version() {
   uint8_t z[16];
   esp_fill_random(z, sizeof z);
   einmal = hex(z, sizeof z);
+  char chip[12];                       // Zustand des Akku-Chips: Register Laden, Voll, Stand
+  snprintf(chip, sizeof(chip), "%02x %02x %02x", M5.In_I2C.readRegister8(0x75, 0x70, 400000),
+           M5.In_I2C.readRegister8(0x75, 0x71, 400000), M5.In_I2C.readRegister8(0x75, 0x78, 400000));
   server.send(200, "application/json",
     "{\"name\":\"" + zugang.geraetName + "\",\"version\":\"" FIRMWARE_VERSION "\",\"gebaut\":" + FIRMWARE_ZEIT +
     ",\"bereit\":" + (zugang.updatePasswort.length() ? "true" : "false") + ",\"startgrund\":\"" + startgrund() + "\",\"laeuft\":" + String(millis() / 1000) +
+    ",\"akkuchip\":\"" + chip + "\"" +
     ",\"einmal\":\"" + einmal + "\"}");
 }
 
@@ -141,6 +146,12 @@ void begin(void (*a)(int)) {
   server.collectHeaders(kopf, 2);
   server.on("/version", HTTP_GET, version);
   server.on("/update", HTTP_POST, antwort, daten);
+}
+
+String versionKurz() {
+  String v = FIRMWARE_VERSION;       // "3-9030a0e"
+  int strich = v.indexOf('-');
+  return strich > 0 && isdigit(v[0]) ? "v" + v.substring(0, strich) : String("Test");
 }
 
 static bool gut = false;

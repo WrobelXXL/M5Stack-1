@@ -17,12 +17,14 @@ Taste schaltet alles wieder ein. Startet Frigate neu, sind die Kameras ebenfalls
 
 | Zeit ohne Tastendruck | was passiert |
 |---|---|
-| 1 Minute | Display wird dunkel |
-| 10 Sekunden später | Display aus, keine Bilder mehr laden, WLAN und Prozessor sparen Strom |
-| 5 Minuten später, nur auf Akku | Tiefschlaf, fast alles aus. Die mittlere Taste startet das Gerät |
+| 1 Minute (einstellbar) | Display wird dunkel |
+| 10 Sekunden später, auf Akku | Gerät schaltet sich ganz aus. Einschalten mit dem roten Knopf |
+| 10 Sekunden später, am USB-Kabel | nur das Display geht aus, jede Taste weckt es |
 
-Der erste Tastendruck weckt nur das Display. Ist der Ton an, läuft er bei dunklem Display weiter.
-Im Tiefschlaf kommen keine Updates an, sie folgen nach dem Aufwecken. Die Zeiten stehen oben in `src/main.cpp`.
+Der erste Tastendruck macht nur das Display wieder hell. Ist der Ton an, bleibt das Gerät auch auf Akku
+an und spielt bei dunklem Display weiter. Ausgeschaltet kommen keine Updates an, sie folgen nach dem
+Einschalten. Die Zeit lässt sich in den Einstellungen auf Seite 2 unter „Ausschalten“ ändern
+(1, 5, 15, 30 Minuten oder Nie) und bleibt gespeichert. Dort steht auch die Version, z. B. `v3`.
 
 ## Programm ändern
 
