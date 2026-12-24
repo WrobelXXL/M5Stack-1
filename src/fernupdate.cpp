@@ -89,14 +89,6 @@ static void merkeStart() {
 
 static volatile int wlanAbbrueche = 0, wlanGrund = 0;
 
-// Für Messungen am Gerät: 60 s lang eine andere Stromsparstufe (siehe S_... in main.cpp)
-static int probeModus = -1;
-static unsigned long probeSeit = 0;
-int probe() {
-  if (probeModus >= 0 && millis() - probeSeit > 60000) probeModus = -1;
-  return probeModus;
-}
-
 static void version() {
   uint8_t z[16];
   esp_fill_random(z, sizeof z);
@@ -193,11 +185,6 @@ void begin(void (*a)(int), String (*d)()) {
     wlanAbbrueche = wlanAbbrueche + 1;
     wlanGrund = info.wifi_sta_disconnected.reason;
   }, ARDUINO_EVENT_WIFI_STA_DISCONNECTED);
-  server.on("/probe", HTTP_GET, [] {
-    probeModus = constrain(server.arg("modus").toInt(), 0, 15);
-    probeSeit = millis();
-    server.send(200, "text/plain", "ok");
-  });
   static const char* kopf[] = { "X-Signatur", "X-Sha256" };
   server.collectHeaders(kopf, 2);
   server.on("/version", HTTP_GET, version);

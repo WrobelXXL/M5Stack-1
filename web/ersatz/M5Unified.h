@@ -1,6 +1,8 @@
 #pragma once
 // Ersatz für das M5Stack-Gerät: Bild, Ton und Tasten gehen über die API an den Browser
 #include <Arduino.h>
+#include <atomic>
+#include <vector>
 #include <lgfx/v1/platforms/common.hpp>
 #include <lgfx/v1/LGFXBase.hpp>
 #include <lgfx/v1/LGFX_Sprite.hpp>
@@ -22,7 +24,8 @@ struct Taste {
 };
 
 struct Lautsprecher {
-  void setVolume(uint8_t) {}
+  void setVolume(uint8_t v) { laut = v; }
+  std::atomic<uint8_t> laut{204};
   void end() { stop(0); }
   void stop(uint8_t kanal);
   int isPlaying(uint8_t kanal);        // Blöcke, die noch laufen oder warten

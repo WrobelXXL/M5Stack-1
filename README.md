@@ -32,12 +32,13 @@ neu starten, weil der Akku-Chip kurz braucht, um auf Akku umzuschalten.
 Der erste Tastendruck macht nur das Display wieder hell. Ist der Ton an, bleibt das Gerät auch auf Akku
 an und spielt bei dunklem Display weiter. Ausgeschaltet kommen keine Updates an, sie folgen nach dem
 Einschalten. Die Zeit lässt sich in den Einstellungen auf Seite 2 unter „Ausschalten“ ändern
-(15 oder 30 Sekunden, 1, 5, 15 Minuten oder Nie) und bleibt gespeichert. Dort steht auch die Version, z. B. `v3`.
+(15 oder 30 Sekunden, 1, 5, 15 Minuten oder Nie) und bleibt gespeichert. Dort lässt sich auch die Lautstärke
+ändern (20 bis 100 %), und es steht dort die Version, z. B. `v3`.
 Ein Druck darauf lässt den Raspi sofort nach einem Update suchen, sonst kommt es von selbst.
 
 **Akku:** Der eingebaute hat nur 110 mAh und reicht für etwa 30 bis 40 Minuten Kamerabild. Für die
 Tür daher eine kurze Zeit wählen (15 Sekunden) oder das Gerät dauerhaft an ein USB-Netzteil hängen. Auf Akku
-ist das Display dunkler, das Gerät fragt seltener nach Bildern, und der Prozessor läuft langsamer.
+ist das Display dunkler, das Gerät fragt seltener nach Bildern, und das Funkteil schläft dazwischen.
 Der Akku-Chip meldet nur vier grobe Stufen, einen Sensor für Strom oder Spannung gibt es nicht. Die Prozente
 dazwischen rechnet das Gerät aus seinem Verbrauch (Display, Prozessor, WLAN, Ton) und gleicht sie an jeder
 Stufe mit dem Chip ab. Sie stimmen darum auch, wenn das Gerät mal mehr und mal weniger verbraucht.

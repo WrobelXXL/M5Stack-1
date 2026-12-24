@@ -157,7 +157,11 @@ bool Lautsprecher::playRaw(const int16_t* d, size_t n, uint32_t rate, bool, uint
     std::lock_guard<std::mutex> l(tonSperre);
     tonEnde.push_back((tonEnde.empty() ? jetztMs() : max(tonEnde.back(), jetztMs())) + n * 1000.0 / rate);
   }
-  bruecke::sende('T', &rate, 4, d, n * 2);
+  // Wie beim Gerät quadratisch; 204 (80 %) ist der unveränderte Ton der Kamera
+  const float v = laut * laut / (204.0f * 204.0f);
+  std::vector<int16_t> leiser(n);
+  for (size_t i = 0; i < n; i++) leiser[i] = constrain((int)(d[i] * v), -32768, 32767);
+  bruecke::sende('T', &rate, 4, leiser.data(), n * 2);
   return true;
 }
 

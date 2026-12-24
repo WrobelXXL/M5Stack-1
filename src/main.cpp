@@ -29,7 +29,6 @@ const uint8_t HELLIGKEIT = 130;      // 0-255, am USB-Kabel
 // M5-Bibliothek verbraucht das Gerät bei hellem Display schon selbst, der Akku würde nie voll
 const uint16_t LADESTROM_MA = 250;
 const uint8_t HELLIGKEIT_AKKU = 65;  // etwas dunkler, damit der Akku länger hält
-const uint8_t LAUTSTAERKE = 200;     // 0-255, Ton der Kameras
 
 constexpr uint16_t F_HINTERGRUND = ui::rgb(0x0A0D12);
 constexpr uint16_t F_KARTE       = ui::rgb(0x181D26);
@@ -94,6 +93,8 @@ int testAkku = -1;                   // Testversion: vorgegebener Akkustand, +10
 int akku = -1;                       // Prozent, geschätzt aus den vier Stufen des Chips. -1 = unbekannt
 bool akkuLaedt = false;
 bool amAkku = false;                 // kein USB-Strom
+
+int lautstaerke = 80;                // 20-100 %, bleibt nach einem Neustart gespeichert
 
 // ---------- Helligkeit und Stromsparen: Zustand ----------
 
@@ -501,7 +502,7 @@ void steuerSchritt() {
 
 // ---------- Einstellungsfenster ----------
 
-enum Karte { K_ZURUECK, K_LICHT, K_NACHT, K_TON, K_ALARM, K_AUS, K_VERSION, K_ANZAHL };
+enum Karte { K_ZURUECK, K_LICHT, K_NACHT, K_TON, K_ALARM, K_AUS, K_LAUT, K_VERSION, K_ANZAHL };
 // Seite 1: die gezeigte Kamera, Seite 2: das Gerät selbst
 int seiteVon(int k) { return k >= K_AUS; }
 float seitePos = 0;                  // 0 = Seite 1, 1 = Seite 2, dazwischen wird gewischt
@@ -517,6 +518,7 @@ int wertVon(int k) {                 // -1 = noch unbekannt
     case K_NACHT: return wirdGesendet(B_NACHT) ? (wunsch[B_NACHT].offen ? wunsch[B_NACHT].wert : auftrag.wert) : zustand().nacht;
     case K_TON:   return tonAn;
     case K_AUS:   return ausWahl;
+    case K_LAUT:  return lautstaerke / 20;
     default:      return 0;
   }
 }
@@ -559,8 +561,8 @@ bool suchtUpdate = false;            // Druck auf "Version", Antwort des Raspi s
 
 int maleK;                           // welche Karte maleKarte() zeichnen soll
 void maleKarte() {
-  static const char* TITEL[] = { "", "Licht", "Nachtsicht", "Ton", "Alarm", "Ausschalten", "Version" };
-  static const uint16_t FARBE[] = { 0, F_LICHT, F_NACHT, F_TON, F_ALARM, F_AKZENT, F_AKZENT };
+  static const char* TITEL[] = { "", "Licht", "Nachtsicht", "Ton", "Alarm", "Ausschalten", "Lautstärke", "Version" };
+  static const uint16_t FARBE[] = { 0, F_LICHT, F_NACHT, F_TON, F_ALARM, F_AKZENT, F_AKZENT, F_AKZENT };
   const int k = maleK;
   int x, y;
   kartenplatz(k, x, y);
@@ -576,6 +578,7 @@ void maleKarte() {
                          : k == K_NACHT ? ui::ICON_NACHT
                          : k == K_TON   ? (istAn(k) ? ui::ICON_TON_AN : ui::ICON_TON_AUS)
                          : k == K_AUS   ? ui::ICON_UHR
+                         : k == K_LAUT  ? ui::ICON_TON_AN
                          : k == K_VERSION ? ui::ICON_INFO : ui::ICON_ALARM;
   ui::symbol(icon, x + 29, y + 27, ui::mische(F_TEXT, F_HINTERGRUND, schalter[k]));
   ui::text(ui::SCHRIFT_FETT, k == K_ALARM && alarmSeit ? "Bestätigen" : TITEL[k], x + 13, y + 58, F_TEXT);
@@ -592,10 +595,11 @@ void maleKarte() {
   }
   if (seiteVon(k)) {
     if (k == K_VERSION && suchtUpdate) { ui::ladekreis(rx - 12, my, 7, F_AKZENT); return; }
-    String t = k == K_VERSION ? fernupdate::versionKurz() : ausText();
+    const bool knopf = k != K_VERSION;   // nur was man ändern kann, sieht wie ein Knopf aus
+    String t = k == K_VERSION ? fernupdate::versionKurz() : k == K_LAUT ? String(lautstaerke) + " %" : ausText();
     int b = max(44, ui::textBreite(ui::SCHRIFT_KLEIN, t) + 20);
-    if (k == K_AUS) ui::rund(rx - b, my - 11, b, 22, 11, F_FLAECHE);   // nur was man ändern kann, sieht wie ein Knopf aus
-    ui::text(ui::SCHRIFT_KLEIN, t, rx - (k == K_AUS ? b / 2 : 4), my, F_TEXT, k == K_AUS ? ui::MITTE : ui::RECHTS);
+    if (knopf) ui::rund(rx - b, my - 11, b, 22, 11, F_FLAECHE);
+    ui::text(ui::SCHRIFT_KLEIN, t, rx - (knopf ? b / 2 : 4), my, F_TEXT, knopf ? ui::MITTE : ui::RECHTS);
     return;
   }
   int wert = wertVon(k);
@@ -695,6 +699,11 @@ void schliesseEinstellungen() {
   Serial.println("Kamera-Ansicht");
 }
 
+void setzeLautstaerke(int prozent) {
+  lautstaerke = constrain(prozent / 20 * 20, 20, 100);
+  M5.Speaker.setVolume(lautstaerke * 255 / 100);
+}
+
 void druecke(int k) {
   if (k == K_ZURUECK) { schliesseEinstellungen(); return; }
   if (k == K_TON) {
@@ -712,6 +721,16 @@ void druecke(int k) {
     p.putUShort("aussek", AUS_SEKUNDEN[ausWahl]);
     p.end();
     Serial.printf("Ausschalten nach %s\n", ausText().c_str());
+    return;
+  }
+  if (k == K_LAUT) {                 // gilt sofort, auch für laufenden Ton
+    setzeLautstaerke(lautstaerke % 100 + 20);
+    Preferences p;
+    p.begin("geraet", false);
+    p.putUShort("laut", lautstaerke);
+    p.end();
+    if (tonAn) toastWeg();
+    else toast("Zum Hören Ton auf Seite 1 einschalten", false);
     return;
   }
   if (k == K_VERSION) {
@@ -811,12 +830,9 @@ void pruefeWlan() {
 
 // Geschätzter Verbrauch in mA nach den Datenblättern. Es kommt nur auf das Verhältnis der Zustände an,
 // den Rest gleicht akku.cpp am Akku-Chip ab. 98 mA = Zustand bei der Messung (Version 9, Kamerabild auf Akku)
-enum { S_FUNK = 1, S_160 = 2, S_80 = 4, S_BILDER = 8 };   // Stromsparstufen, siehe sparSchritt()
-int sparsam = 0;
+bool sparsam = false;                // siehe sparSchritt()
 float last() {
-  float funk = sparsam & S_FUNK ? 45 : 95;
-  float prozessor = sparsam & S_80 ? 25 : sparsam & S_160 ? 33 : 45;
-  return (funk + prozessor + hell * 40 / 255 + (tonAn ? 20 : 0) + 10) / 98;
+  return ((sparsam ? 45 : 95) + 45 + hell * 40 / 255 + (tonAn ? 5 + 24 * lautstaerke * lautstaerke / 10000 : 0) + 10) / 98;
 }
 
 void pruefeAkku() {
@@ -923,7 +939,7 @@ void ausschalten() {
   M5.Power.powerOff();
 }
 
-void ladeAusZeit() {
+void ladeGeraet() {
   Preferences p;
   p.begin("geraet", false);
   int sekunden = p.getUShort("aussek", 0xFFFF);
@@ -931,26 +947,23 @@ void ladeAusZeit() {
     sekunden = p.getUShort("ausmin", 0xFFFF);
     sekunden = sekunden == 0xFFFF ? 30 : min(sekunden, 15) * 60;
   }
+  setzeLautstaerke(p.getUShort("laut", 80));
   p.end();
   for (size_t i = 0; i < sizeof(AUS_SEKUNDEN) / sizeof(AUS_SEKUNDEN[0]); i++)
     if (AUS_SEKUNDEN[i] == sekunden) ausWahl = i;
   Serial.printf("Ausschalten nach %s\n", ausText().c_str());
 }
 
-// Auf Akku läuft der Prozessor langsamer, und es wird seltener nach Bildern gefragt. Beim Start, für
+// Auf Akku schläft das Funkteil zwischen den Bildern, und es wird seltener danach gefragt. Beim Start, für
 // Animationen, Ton und am Kabel gibt es volle Leistung.
-// Das Funkteil schläft nie: Damit riss in Version 7 bis 9 ständig die Verbindung ab
-const int SPAREN = S_160 | S_BILDER;
-void setzeSparen(int soll) {
+// Der Prozessortakt bleibt immer gleich: Ihn bei laufendem WLAN umzuschalten reißt die Verbindung ab
+void setzeSparen(bool soll) {
   if (soll == sparsam) return;
   sparsam = soll;
-  setCpuFrequencyMhz(soll & S_80 ? 80 : soll & S_160 ? 160 : 240);
-  WiFi.setSleep((soll & S_FUNK) != 0);
+  WiFi.setSleep(soll);
 }
 void sparSchritt() {
-  bool ruhig = !tonAn && !beschaeftigt && startLive && ansicht == KAMERA && !mitteSeit;
-  int probe = fernupdate::probe();
-  setzeSparen(!ruhig ? 0 : probe >= 0 ? probe : amAkku ? SPAREN : 0);
+  setzeSparen(amAkku && !tonAn && !beschaeftigt && startLive && ansicht == KAMERA && !mitteSeit);
 }
 
 void stromSchritt() {
@@ -1390,7 +1403,7 @@ void kameraSchritt() {
     zeigeSeite(ui::ICON_KAMERA, "Kamera startet", "Einen Moment …", true);
     if (startSumme && millis() - letztesBild < 400) return;      // Anzeige dreht sich flüssig weiter
   }
-  if (letztesBild && millis() - letztesBild < (sparsam & S_BILDER ? BILD_ABSTAND_AKKU_MS : BILD_ABSTAND_MS)) return;
+  if (letztesBild && millis() - letztesBild < (sparsam ? BILD_ABSTAND_AKKU_MS : BILD_ABSTAND_MS)) return;
 
   starteNetz(N_BILD);
 }
@@ -1485,7 +1498,7 @@ void updateAnzeige(int prozent) {
     return;
   }
   suchtUpdate = false;
-  setzeSparen(0);                    // sonst lädt es langsam
+  setzeSparen(false);                    // sonst lädt es langsam
   updateProzent = prozent;
   lebtSeit = millis();
   letzteTaste = millis();
@@ -1561,11 +1574,10 @@ void setup() {
   esp_timer_create(&uhr, &timer);
   esp_timer_start_periodic(timer, 10000);
   blende(HELLIGKEIT, 300);
-  M5.Speaker.setVolume(LAUTSTAERKE);
   M5.Display.fillScreen(F_HINTERGRUND);
 
   ladeZugang();
-  ladeAusZeit();
+  ladeGeraet();
   ladeHaenger();
   akkustand::lade();
   ui::begin();
