@@ -18,15 +18,20 @@ Taste schaltet alles wieder ein. Startet Frigate neu, sind die Kameras ebenfalls
 
 | Zeit ohne Tastendruck | was passiert |
 |---|---|
-| 1 Minute (einstellbar) | Display wird dunkel |
+| 30 Sekunden (einstellbar) | Display wird dunkel |
 | 10 Sekunden später, auf Akku | Gerät schaltet sich ganz aus. Einschalten mit dem roten Knopf |
 | 10 Sekunden später, am USB-Kabel | nur das Display geht aus, jede Taste weckt es |
 
 Der erste Tastendruck macht nur das Display wieder hell. Ist der Ton an, bleibt das Gerät auch auf Akku
 an und spielt bei dunklem Display weiter. Ausgeschaltet kommen keine Updates an, sie folgen nach dem
 Einschalten. Die Zeit lässt sich in den Einstellungen auf Seite 2 unter „Ausschalten“ ändern
-(1, 5, 15, 30 Minuten oder Nie) und bleibt gespeichert. Dort steht auch die Version, z. B. `v3`.
+(15 oder 30 Sekunden, 1, 5, 15 Minuten oder Nie) und bleibt gespeichert. Dort steht auch die Version, z. B. `v3`.
 Ein Druck darauf lässt den Raspi sofort nach einem Update suchen, sonst kommt es von selbst.
+
+**Akku:** Der eingebaute hat nur 110 mAh und reicht geschätzt für eine halbe bis eine Stunde Kamerabild. Für die
+Tür daher eine kurze Zeit wählen (15 Sekunden) oder das Gerät dauerhaft an ein USB-Netzteil hängen. Auf Akku
+ist das Display dunkler, das Gerät fragt seltener nach Bildern, und das Funkteil schläft dazwischen.
+Die Prozentanzeige steht für die restliche Laufzeit und wird mit jedem Entladen genauer.
 
 ## Programm ändern
 

@@ -172,8 +172,15 @@ String versionKurz() {
   return strich > 0 && isdigit(v[0]) ? "v" + v.substring(0, strich) : String("Test");
 }
 
+// Nur gleich nach einem Update steht die Bestätigung noch aus
 static bool gut = false;
-bool bestaetigt() { return gut; }
+bool bestaetigt() {
+  static const bool neu = [] {
+    esp_ota_img_states_t s;
+    return esp_ota_get_state_partition(esp_ota_get_running_partition(), &s) == ESP_OK && s == ESP_OTA_IMG_PENDING_VERIFY;
+  }();
+  return gut || !neu;
+}
 
 void schritt() {
   static bool gestartet = false;

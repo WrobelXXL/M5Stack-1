@@ -28,7 +28,7 @@ const uint8_t HELLIGKEIT = 130;      // 0-255, am USB-Kabel
 // Strom, den der Akku-Chip vom USB-Kabel nimmt, für Gerät UND Akku zusammen. Die 150 mA der
 // M5-Bibliothek verbraucht das Gerät bei hellem Display schon selbst, der Akku würde nie voll
 const uint16_t LADESTROM_MA = 250;
-const uint8_t HELLIGKEIT_AKKU = 90;  // etwas dunkler, damit der Akku länger hält
+const uint8_t HELLIGKEIT_AKKU = 65;  // etwas dunkler, damit der Akku länger hält
 const uint8_t LAUTSTAERKE = 200;     // 0-255, Ton der Kameras
 
 constexpr uint16_t F_HINTERGRUND = ui::rgb(0x0A0D12);
@@ -45,9 +45,10 @@ constexpr uint16_t F_ALARM       = ui::rgb(0xFF5A5F);
 
 const int BILD_Y = 28, BILD_H = 180, FUSS_Y = 208;
 const unsigned long BILD_ABSTAND_MS = 30;   // Pause zwischen zwei Abfragen
+const unsigned long BILD_ABSTAND_AKKU_MS = 170;   // auf Akku: die Kameras liefern ohnehin nur 4-5 neue Bilder/s
 const size_t JPG_MAX = 32 * 1024, JPG_MIN = 12 * 1024;   // Bildpuffer; ein Bild hat etwa 5 KB
 const unsigned long HALTEN_MS = 2000;       // Mitte so lange halten: alle Kameras aus
-const int AUS_MINUTEN[] = { 1, 5, 15, 30, 0 };   // zur Wahl: so lange ohne Tastendruck, dann abdunkeln. 0 = nie
+const int AUS_SEKUNDEN[] = { 15, 30, 60, 300, 900, 0 };   // zur Wahl: so lange ohne Tastendruck, dann abdunkeln. 0 = nie
 const unsigned long AUS_NACH_MS = 10000;         // danach noch so lange: auf Akku ganz aus, am Kabel nur das Display
 const unsigned long ALARM_FRIST_MS = 4000;  // so lange gilt der erste Druck
 
@@ -73,6 +74,7 @@ uint8_t* jpgPuffer = nullptr;
 size_t jpgGroesse = 0;
 bool angemeldet = false, kamerasGeladen = false;
 unsigned long naechsterVersuch = 0, letztesBild = 0;
+bool startLive = false;              // ein echtes Bild der gewählten Kamera ist da
 bool tonAn = false;                  // nach dem Einschalten immer aus
 
 frigate::Kamera& kamera() { return kameras[kameraIndex]; }
@@ -99,7 +101,7 @@ enum Strom { WACH, DUNKEL, STANDBY };
 Strom strom = WACH;
 bool displayAus = false;
 unsigned long letzteTaste = 0;
-int ausWahl = 0;                     // Platz in AUS_MINUTEN, bleibt nach einem Neustart gespeichert
+int ausWahl = 0;                     // Platz in AUS_SEKUNDEN, bleibt nach einem Neustart gespeichert
 
 // Weiches Überblenden der Helligkeit. Läuft über einen Timer, damit es auch während
 // eines Bild-Downloads gleichmäßig bleibt
@@ -520,6 +522,11 @@ void maleKopf() {
            akku < 0 ? rechts : rechts - 14, 19, F_TEXT, ui::RECHTS);
 }
 
+String ausText() {
+  int s = AUS_SEKUNDEN[ausWahl];
+  return !s ? String("Nie") : s < 60 ? String(s) + " Sek" : String(s / 60) + " Min";
+}
+
 bool suchtUpdate = false;            // Druck auf "Version", Antwort des Raspi steht noch aus
 
 int maleK;                           // welche Karte maleKarte() zeichnen soll
@@ -557,8 +564,7 @@ void maleKarte() {
   }
   if (seiteVon(k)) {
     if (k == K_VERSION && suchtUpdate) { ui::ladekreis(rx - 12, my, 7, F_AKZENT); return; }
-    int minuten = AUS_MINUTEN[ausWahl];
-    String t = k == K_VERSION ? fernupdate::versionKurz() : minuten ? String(minuten) + " Min" : String("Nie");
+    String t = k == K_VERSION ? fernupdate::versionKurz() : ausText();
     int b = max(44, ui::textBreite(ui::SCHRIFT_KLEIN, t) + 20);
     if (k == K_AUS) ui::rund(rx - b, my - 11, b, 22, 11, F_FLAECHE);   // nur was man ändern kann, sieht wie ein Knopf aus
     ui::text(ui::SCHRIFT_KLEIN, t, rx - (k == K_AUS ? b / 2 : 4), my, F_TEXT, k == K_AUS ? ui::MITTE : ui::RECHTS);
@@ -672,12 +678,12 @@ void druecke(int k) {
     return;
   }
   if (k == K_AUS) {
-    ausWahl = (ausWahl + 1) % (sizeof(AUS_MINUTEN) / sizeof(AUS_MINUTEN[0]));
+    ausWahl = (ausWahl + 1) % (sizeof(AUS_SEKUNDEN) / sizeof(AUS_SEKUNDEN[0]));
     Preferences p;
     p.begin("geraet", false);
-    p.putUShort("ausmin", AUS_MINUTEN[ausWahl]);
+    p.putUShort("aussek", AUS_SEKUNDEN[ausWahl]);
     p.end();
-    Serial.printf("Ausschalten nach %d Min\n", AUS_MINUTEN[ausWahl]);
+    Serial.printf("Ausschalten nach %s\n", ausText().c_str());
     return;
   }
   if (k == K_VERSION) {
@@ -851,6 +857,7 @@ bool tasteZaehlt() {
 void ausschalten() {
   Serial.println("Strom: aus");
   Serial.flush();
+  akkustand::sichere();
   WiFi.disconnect(true);
   M5.Power.powerOff();
 }
@@ -858,17 +865,33 @@ void ausschalten() {
 void ladeAusZeit() {
   Preferences p;
   p.begin("geraet", false);
-  int minuten = p.getUShort("ausmin", 1);
+  int sekunden = p.getUShort("aussek", 0xFFFF);
+  if (sekunden == 0xFFFF) {          // bis Version 6 in Minuten gespeichert
+    sekunden = p.getUShort("ausmin", 0xFFFF);
+    sekunden = sekunden == 0xFFFF ? 30 : min(sekunden, 15) * 60;
+  }
   p.end();
-  for (size_t i = 0; i < sizeof(AUS_MINUTEN) / sizeof(AUS_MINUTEN[0]); i++)
-    if (AUS_MINUTEN[i] == minuten) ausWahl = i;
-  Serial.printf("Ausschalten nach %d Min\n", AUS_MINUTEN[ausWahl]);
+  for (size_t i = 0; i < sizeof(AUS_SEKUNDEN) / sizeof(AUS_SEKUNDEN[0]); i++)
+    if (AUS_SEKUNDEN[i] == sekunden) ausWahl = i;
+  Serial.printf("Ausschalten nach %s\n", ausText().c_str());
+}
+
+// Auf Akku: Das Funkteil schläft zwischen den Bildern, der Prozessor läuft langsamer. Beim Start, für
+// Animationen, Ton und am Kabel gibt es volle Leistung
+bool sparsam = false;
+void sparSchritt() {
+  bool soll = amAkku && !tonAn && !beschaeftigt && startLive && ansicht == KAMERA && !mitteSeit;
+  if (soll == sparsam) return;
+  sparsam = soll;
+  setCpuFrequencyMhz(soll ? 160 : 240);
+  WiFi.setSleep(soll);
 }
 
 void stromSchritt() {
+  sparSchritt();
   if (ansicht == AUS && ausPhase != RUHE) letzteTaste = millis();   // gerade wird geschaltet
   unsigned long ruhe = millis() - letzteTaste;
-  const unsigned long dunkelNach = AUS_MINUTEN[ausWahl] * 60000UL;
+  const unsigned long dunkelNach = AUS_SEKUNDEN[ausWahl] * 1000UL;
   if (strom == WACH && dunkelNach && ruhe > dunkelNach) {
     strom = DUNKEL;
     blende(normaleHelligkeit() / 6, 700);
@@ -916,9 +939,8 @@ bool testHalten = false;
 float kreisOffen = 0, kreisVoll = 0;     // 0..1: aufgeklappt, gefüllt
 float ausBogen = 0, ausGruen = 0;        // 0..1: Länge des Bogens, Farbe von Rot nach Grün
 float ausDrehung = 0;                    // Anfang des Bogens in Umdrehungen
-unsigned long startSeit = 0;             // Kameras wurden gerade eingeschaltet
+unsigned long startSeit = 0;             // Kameras wurden gerade eingeschaltet, siehe auch startLive
 uint32_t startSumme = 0;
-bool startLive = false;                  // das erste echte Bild danach ist da
 String ausTexte;
 
 bool alleAus() {
@@ -1192,6 +1214,9 @@ bool holeJpgPuffer() {
 
 bool startetNoch() { return !startLive && startSeit && millis() - startSeit < 20000; }
 
+unsigned long erstesBildMs = 0;      // vom Einschalten bis zum ersten Kamerabild
+float bilderJeSekunde = 0;
+
 // Zeigt das im Hintergrund geladene Bild
 void bildErgebnis() {
   static uint32_t alteSumme = 0;
@@ -1209,6 +1234,7 @@ void bildErgebnis() {
     // Nach dem Einschalten schickt Frigate erst ein Standbild. Erst wenn sich etwas ändert, ist es live
     if (startetNoch() && (!startSumme || summe == startSumme)) { startSumme = summe; return; }
     startLive = true;
+    if (!erstesBildMs) erstesBildMs = millis();
     bool seiteWeg = seite.titel.length();
     if (seiteWeg) { seite.titel = ""; M5.Display.fillRect(0, BILD_Y, 320, BILD_H, F_HINTERGRUND); }
     if (kopfFehler.length()) { kopfFehler = ""; zeichneKameraKopf(); }
@@ -1228,6 +1254,7 @@ void bildErgebnis() {
       float s = (millis() - seit) / 1000.0f;
       Serial.printf("%s: %.1f Bilder/s neu, %.1f Abfragen/s, %u Bytes\n",
                     kamera().name.c_str(), bilder / s, abfragen / s, (unsigned)laenge);
+      bilderJeSekunde = bilder / s;
       abfragen = bilder = 0;
       seit = millis();
     }
@@ -1283,7 +1310,7 @@ void kameraSchritt() {
     zeigeSeite(ui::ICON_KAMERA, "Kamera startet", "Einen Moment …", true);
     if (startSumme && millis() - letztesBild < 400) return;      // Anzeige dreht sich flüssig weiter
   }
-  if (letztesBild && millis() - letztesBild < BILD_ABSTAND_MS) return;
+  if (letztesBild && millis() - letztesBild < (amAkku ? BILD_ABSTAND_AKKU_MS : BILD_ABSTAND_MS)) return;
 
   starteNetz(N_BILD);
 }
@@ -1298,12 +1325,47 @@ void netzSchritt() {
   else if (netz.nr == bildNr && ansicht == KAMERA && strom != STANDBY && !mitteSeit) bildErgebnis();
 }
 
+// Merkt sich den Router, damit das WLAN beim nächsten Einschalten ohne Suche sofort steht.
+// Bei schwachem Empfang nicht: Vielleicht gibt es inzwischen einen näheren Zugangspunkt
+bool schnellverbindung = false;      // läuft gerade ein Versuch mit dem gemerkten Router?
+
+void verbindeWlan() {
+  uint8_t platz[7] = {};             // Kanal, dann die Kennung des Routers
+  Preferences p;
+  p.begin("geraet", false);
+  schnellverbindung = p.getBytesLength("router") == 7 && p.getBytes("router", platz, 7) == 7 && platz[0];
+  p.end();
+  if (schnellverbindung) WiFi.begin(zugang.wlanName.c_str(), zugang.wlanPasswort.c_str(), platz[0], platz + 1);
+  else WiFi.begin(zugang.wlanName.c_str(), zugang.wlanPasswort.c_str());
+}
+
+void merkeRouter() {
+  uint8_t alt[7] = {}, neu[7] = {};
+  if (WiFi.RSSI() > -70) {
+    neu[0] = WiFi.channel();
+    if (uint8_t* kennung = WiFi.BSSID()) memcpy(neu + 1, kennung, 6);
+    else neu[0] = 0;
+  }
+  Preferences p;
+  p.begin("geraet", false);
+  if (p.getBytesLength("router") == 7) p.getBytes("router", alt, 7);
+  if (memcmp(alt, neu, 7)) p.putBytes("router", neu, 7);
+  p.end();
+}
+
 // Der ESP32 verbindet sich meist selbst wieder. Klappt das nicht, von vorn anfangen
 void wlanSchritt() {
   static unsigned long wegSeit = 0;
-  if (WiFi.status() == WL_CONNECTED || !zugang.wlanName.length()) { wegSeit = 0; return; }
+  static bool gemerkt = false;
+  if (!zugang.wlanName.length()) return;
+  if (WiFi.status() == WL_CONNECTED) {
+    wegSeit = 0;
+    if (!gemerkt) { gemerkt = true; merkeRouter(); }
+    return;
+  }
   if (!wegSeit) wegSeit = max(1UL, millis());
-  if (millis() - wegSeit < 20000) return;
+  if (millis() - wegSeit < (schnellverbindung ? 4000 : 20000)) return;
+  schnellverbindung = gemerkt = false;
   wegSeit = max(1UL, millis());
   Serial.println("WLAN: neuer Versuch");
   WiFi.disconnect();
@@ -1342,6 +1404,7 @@ void updateAnzeige(int prozent) {
     return;
   }
   suchtUpdate = false;
+  if (sparsam) { sparsam = false; setCpuFrequencyMhz(240); WiFi.setSleep(false); }   // sonst lädt es langsam
   updateProzent = prozent;
   lebtSeit = millis();
   letzteTaste = millis();
@@ -1391,12 +1454,14 @@ void ladeHaenger() {
 
 // Zusätzliche Angaben für http://<Adresse>/version, zur Fehlersuche ohne Kabel
 String diagnose() {
-  char t[220];
+  char t[400];
   snprintf(t, sizeof(t), ",\"akku\":%d,\"akkuchip\":\"%02x %02x %02x\",\"wlan\":%d,\"speicher\":\"%u/%u\","
-           "\"stau\":\"%lu ms, Ort %d\",\"haenger\":\"%s\"", akku,
+           "\"stau\":\"%lu ms, Ort %d\",\"haenger\":\"%s\",\"akkuzeiten\":\"%s\",\"sparsam\":%s,"
+           "\"bilder\":%.1f,\"erstesbild\":%lu", akku,
            M5.In_I2C.readRegister8(0x75, 0x70, 400000), M5.In_I2C.readRegister8(0x75, 0x71, 400000),
            M5.In_I2C.readRegister8(0x75, 0x78, 400000), WiFi.RSSI(), (unsigned)ESP.getFreeHeap(),
-           (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT), stauMs, stauOrt, haenger.c_str());
+           (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT), stauMs, stauOrt, haenger.c_str(),
+           akkustand::laufzeiten().c_str(), sparsam ? "true" : "false", bilderJeSekunde, erstesBildMs);
   return t;
 }
 
@@ -1429,7 +1494,7 @@ void setup() {
     WiFi.setHostname(zugang.geraetName.c_str());
     WiFi.mode(WIFI_STA);
     WiFi.setSleep(false);            // flüssigere Bilder und Ton
-    WiFi.begin(zugang.wlanName.c_str(), zugang.wlanPasswort.c_str());
+    verbindeWlan();
   }
   fernupdate::begin(updateAnzeige, diagnose);
   Serial.println("Gestartet");

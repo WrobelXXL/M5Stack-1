@@ -19,6 +19,10 @@ public:
   uint16_t getUShort(const char* n, uint16_t sonst) { return getUInt(n, sonst); }
   bool getBool(const char* n, bool sonst) { return getInt(n, sonst); }
   float getFloat(const char* n, float sonst) { std::string w; return finde(n, w) ? atof(w.c_str()) : sonst; }
+  // Nur für Akkustand und WLAN-Router, die gibt es hier nicht
+  size_t getBytesLength(const char*) { return 0; }
+  size_t getBytes(const char*, void*, size_t) { return 0; }
+  size_t putBytes(const char*, const void*, size_t n) { return n; }
   void putString(const char* n, const String& w) { setze(n, w.c_str()); }
   void putInt(const char* n, int w) { setze(n, std::to_string(w)); }
   void putUInt(const char* n, uint32_t w) { setze(n, std::to_string(w)); }

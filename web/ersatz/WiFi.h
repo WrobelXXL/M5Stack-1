@@ -43,7 +43,9 @@ public:
 
 struct WiFiKlasse {                    // der Raspi hängt am Netzwerkkabel: immer verbunden
   int status() { return 3; }
-  void begin(const char*, const char*) {}
+  void begin(const char*, const char*, int = 0, const uint8_t* = nullptr) {}
+  int channel() { return 0; }
+  uint8_t* BSSID() { return nullptr; }
   void disconnect(bool = false) {}
   void setHostname(const char*) {}
   void mode(int) {}
