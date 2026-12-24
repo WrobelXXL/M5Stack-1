@@ -167,6 +167,34 @@ int maleAkku(int rechts, int my) {
   return x - 5 - ui::textBreite(ui::SCHRIFT_KLEIN, t);
 }
 
+// ---------- WLAN-Zeichen ----------
+
+int wlanBalken = -1;                 // 1-3 = Empfang, 0 = keine Verbindung, -1 = verbindet zum ersten Mal
+bool serverWeg = false;              // WLAN ist da, aber Frigate antwortet nicht
+int bildFehler = 0, letzterBildFehler = 0;   // für /version
+
+// Drei Bögen wie beim Handy, ohne Verbindung rot durchgestrichen. Rückgabe: wo links davon Platz ist
+int maleWlan(int rechts, int my) {
+  const float mx = rechts - 9, unten = my + 6;
+  const bool weg = wlanBalken == 0;
+  const uint16_t blass = ui::mische(F_HINTERGRUND, F_NEBEN, 0.45f);
+  auto farbe = [&](int ab) { return weg ? F_ALARM : wlanBalken >= ab ? F_TEXT : blass; };
+  ui::ring(mx, unten, 13.5f, 2.6f, 0.875f, 0.25f, farbe(3));
+  ui::ring(mx, unten, 9, 2.6f, 0.875f, 0.25f, farbe(2));
+  ui::kreis(mx, unten - 2.2f, 2.2f, farbe(1));
+  if (weg) {                         // Strich mit dunklem Rand, damit er sich von den Bögen abhebt
+    for (int i = 0; i <= 30; i++) ui::kreis(mx - 7.5f + i * 0.5f, my - 7.5f + i * 0.5f, 2.1f, F_HINTERGRUND);
+    for (int i = 0; i <= 30; i++) ui::kreis(mx - 7.5f + i * 0.5f, my - 7.5f + i * 0.5f, 1.2f, F_ALARM);
+  }
+  return rechts - 20;
+}
+
+// Akku und WLAN rechts oben. Rückgabe: wo links davon Platz ist
+int maleStatus(int my) {
+  int x = maleAkku(310, my);
+  return maleWlan(akku < 0 ? x : x - 9, my) - 10;
+}
+
 // ---------- Ansicht "Kameras aus": Zustand ----------
 
 enum AusPhase { GEHT_AUS, RUHE, GEHT_AN, FERTIG };
@@ -517,9 +545,9 @@ void maleKopf() {
   uint16_t farbe = ui::mische(F_NEBEN, F_TEXT, f);
   ui::symbol(ui::ICON_ZURUECK, 25, 19, farbe);
   ui::text(ui::SCHRIFT_KLEIN, "Zurück", 40, 19, farbe);
-  int rechts = maleAkku(310, 19);
+  int rechts = maleStatus(19);
   ui::text(ui::SCHRIFT_NORMAL, seiteVon(auswahl) ? zugang.geraetName : kameraName(),
-           akku < 0 ? rechts : rechts - 14, 19, F_TEXT, ui::RECHTS);
+           rechts, 19, F_TEXT, ui::RECHTS);
 }
 
 String ausText() {
@@ -737,11 +765,10 @@ void einstellungenSchritt() {
 
 // ---------- Kamera-Ansicht ----------
 
-String kopfFehler;                   // z. B. "Keine Verbindung"
+String kopfFehler;                   // z. B. "Nicht gefunden". Fehlt die Verbindung, zeigt das WLAN-Zeichen es
 
 void maleKameraKopf() {
-  int rechts = maleAkku(310, 14);
-  if (akku >= 0) rechts -= 14;
+  int rechts = maleStatus(14);
   if (!kamerasGeladen || ansicht == AUS) return;
   ui::text(ui::SCHRIFT_NORMAL, kameraName(), 10, 14, F_TEXT);
   if (tonAn) ui::symbol(ui::ICON_TON_KLEIN, 10 + ui::textBreite(ui::SCHRIFT_NORMAL, kameraName()) + 16, 14, F_TON);
@@ -757,6 +784,40 @@ void maleKameraKopf() {
 }
 
 void zeichneKameraKopf() { ui::male(0, 0, 320, BILD_Y, F_HINTERGRUND, maleKameraKopf); }
+
+// Empfang mit etwas Trägheit, damit das Zeichen nicht zappelt
+unsigned long wlanWegSeit = 0;       // 0 = verbunden
+void pruefeWlan() {
+  static unsigned long zuletzt = 0;
+  static float staerke = 0;
+  if (millis() - zuletzt < 500) return;
+  zuletzt = millis();
+  int neu = wlanBalken;
+  if (WiFi.status() != WL_CONNECTED) {
+    staerke = 0;
+    if (wlanBalken >= 0) neu = 0;    // beim Einschalten noch nicht rot
+  } else if (serverWeg) neu = 0;
+  else {
+    float jetzt = WiFi.RSSI();
+    staerke = staerke ? staerke * 0.8f + jetzt * 0.2f : jetzt;
+    auto ab = [&](int stufe, float grenze) { return staerke > grenze - (wlanBalken >= stufe ? 2 : -2); };
+    neu = ab(3, -65) ? 3 : ab(2, -75) ? 2 : 1;
+  }
+  if (neu == wlanBalken) return;
+  wlanBalken = neu;
+  if (ansicht != EINSTELLUNGEN) zeichneKameraKopf();
+  else ui::male(0, 0, 320, 38, F_HINTERGRUND, maleKopf);
+}
+
+// Geschätzter Verbrauch in mA nach den Datenblättern. Es kommt nur auf das Verhältnis der Zustände an,
+// den Rest gleicht akku.cpp am Akku-Chip ab. 98 mA = Zustand bei der Messung (Version 9, Kamerabild auf Akku)
+enum { S_FUNK = 1, S_160 = 2, S_80 = 4, S_BILDER = 8 };   // Stromsparstufen, siehe sparSchritt()
+int sparsam = 0;
+float last() {
+  float funk = sparsam & S_FUNK ? 45 : 95;
+  float prozessor = sparsam & S_80 ? 25 : sparsam & S_160 ? 33 : 45;
+  return (funk + prozessor + hell * 40 / 255 + (tonAn ? 20 : 0) + 10) / 98;
+}
 
 void pruefeAkku() {
   static unsigned long zuletzt = 0;
@@ -782,7 +843,7 @@ void pruefeAkku() {
     if (strom == WACH) blende(normaleHelligkeit(), 500);
   }
   if (!stabil || stand < 0) return;
-  stand = akkustand::schritt(stand, laedt, voll, vergangen);
+  stand = akkustand::schritt(stand, laedt, voll, vergangen, last());
   if (stand == akku && laedt == akkuLaedt) return;
   akku = stand;
   akkuLaedt = laedt;
@@ -876,15 +937,20 @@ void ladeAusZeit() {
   Serial.printf("Ausschalten nach %s\n", ausText().c_str());
 }
 
-// Auf Akku: Das Funkteil schläft zwischen den Bildern, der Prozessor läuft langsamer. Beim Start, für
-// Animationen, Ton und am Kabel gibt es volle Leistung
-bool sparsam = false;
-void sparSchritt() {
-  bool soll = amAkku && !tonAn && !beschaeftigt && startLive && ansicht == KAMERA && !mitteSeit;
+// Auf Akku läuft der Prozessor langsamer, und es wird seltener nach Bildern gefragt. Beim Start, für
+// Animationen, Ton und am Kabel gibt es volle Leistung.
+// Das Funkteil schläft nie: Damit riss in Version 7 bis 9 ständig die Verbindung ab
+const int SPAREN = S_160 | S_BILDER;
+void setzeSparen(int soll) {
   if (soll == sparsam) return;
   sparsam = soll;
-  setCpuFrequencyMhz(soll ? 160 : 240);
-  WiFi.setSleep(soll);
+  setCpuFrequencyMhz(soll & S_80 ? 80 : soll & S_160 ? 160 : 240);
+  WiFi.setSleep((soll & S_FUNK) != 0);
+}
+void sparSchritt() {
+  bool ruhig = !tonAn && !beschaeftigt && startLive && ansicht == KAMERA && !mitteSeit;
+  int probe = fernupdate::probe();
+  setzeSparen(!ruhig ? 0 : probe >= 0 ? probe : amAkku ? SPAREN : 0);
 }
 
 void stromSchritt() {
@@ -1172,6 +1238,8 @@ void abgleichErgebnis() {
 bool bereiteVor() {
   if (!zugang.wlanName.length())        { zeigeSeite(ui::ICON_WLAN, "Kein WLAN eingetragen", "include/wifi_daten.h ausfüllen"); return false; }
   if (!frigate::eingerichtet())  { zeigeSeite(ui::ICON_KAMERA, "Frigate-Zugang fehlt", "include/frigate_daten.h ausfüllen"); return false; }
+  // Kurz weg: das letzte Bild stehen lassen, das rote WLAN-Zeichen genügt
+  if (wlanWegSeit && startLive && millis() - wlanWegSeit < 10000) return false;
   if (WiFi.status() != WL_CONNECTED) { zeigeSeite(ui::ICON_WLAN, "WLAN wird verbunden", zugang.wlanName, true); return false; }
   if ((long)(millis() - naechsterVersuch) < 0) return false;
   if (angemeldet && kamerasGeladen) return true;
@@ -1228,6 +1296,18 @@ void bildErgebnis() {
   const String& fehler = netz.fehler;
   letztesBild = millis();
 
+  static int inFolge = 0;
+  if (code < 0 && code > -100) {     // keine Antwort: sofort noch einmal, erst danach als Störung zeigen
+    bildFehler++;
+    letzterBildFehler = code;
+    Serial.printf("Bild-Fehler %d: %s\n", code, fehler.c_str());
+    if (++inFolge >= 2) serverWeg = true;
+    naechsterVersuch = millis() + (inFolge < 3 ? 50 : 1000);
+    return;
+  }
+  inFolge = 0;
+  serverWeg = false;
+
   if (laenge > 0) {
     abfragen++;
     uint32_t summe = esp_rom_crc32_le(0, jpgPuffer, laenge);
@@ -1262,7 +1342,7 @@ void bildErgebnis() {
     angemeldet = false;              // Sitzung abgelaufen, wird beim nächsten Durchlauf erneuert
   } else {
     Serial.printf("Bild-Fehler %d: %s\n", code, fehler.c_str());
-    kopfFehler = code < 0 && code > -100 ? String("Keine Verbindung") : fehler;
+    kopfFehler = fehler;
     zeichneKameraKopf();
     naechsterVersuch = millis() + 2000;
   }
@@ -1310,7 +1390,7 @@ void kameraSchritt() {
     zeigeSeite(ui::ICON_KAMERA, "Kamera startet", "Einen Moment …", true);
     if (startSumme && millis() - letztesBild < 400) return;      // Anzeige dreht sich flüssig weiter
   }
-  if (letztesBild && millis() - letztesBild < (amAkku ? BILD_ABSTAND_AKKU_MS : BILD_ABSTAND_MS)) return;
+  if (letztesBild && millis() - letztesBild < (sparsam & S_BILDER ? BILD_ABSTAND_AKKU_MS : BILD_ABSTAND_MS)) return;
 
   starteNetz(N_BILD);
 }
@@ -1355,7 +1435,7 @@ void merkeRouter() {
 
 // Der ESP32 verbindet sich meist selbst wieder. Klappt das nicht, von vorn anfangen
 void wlanSchritt() {
-  static unsigned long wegSeit = 0;
+  unsigned long& wegSeit = wlanWegSeit;
   static bool gemerkt = false;
   if (!zugang.wlanName.length()) return;
   if (WiFi.status() == WL_CONNECTED) {
@@ -1405,7 +1485,7 @@ void updateAnzeige(int prozent) {
     return;
   }
   suchtUpdate = false;
-  if (sparsam) { sparsam = false; setCpuFrequencyMhz(240); WiFi.setSleep(false); }   // sonst lädt es langsam
+  setzeSparen(0);                    // sonst lädt es langsam
   updateProzent = prozent;
   lebtSeit = millis();
   letzteTaste = millis();
@@ -1455,14 +1535,14 @@ void ladeHaenger() {
 
 // Zusätzliche Angaben für http://<Adresse>/version, zur Fehlersuche ohne Kabel
 String diagnose() {
-  char t[400];
+  char t[460];
   snprintf(t, sizeof(t), ",\"akku\":%d,\"akkuchip\":\"%02x %02x %02x\",\"wlan\":%d,\"speicher\":\"%u/%u\","
-           "\"stau\":\"%lu ms, Ort %d\",\"haenger\":\"%s\",\"akkuzeiten\":\"%s\",\"sparsam\":%s,"
+           "\"stau\":\"%lu ms, Ort %d\",\"haenger\":\"%s\",\"akkuzeiten\":\"%s\",\"sparsam\":%d,\"last\":%.2f,\"bildfehler\":\"%d, zuletzt %d\","
            "\"bilder\":%.1f,\"erstesbild\":%lu", akku,
            M5.In_I2C.readRegister8(0x75, 0x70, 400000), M5.In_I2C.readRegister8(0x75, 0x71, 400000),
            M5.In_I2C.readRegister8(0x75, 0x78, 400000), WiFi.RSSI(), (unsigned)ESP.getFreeHeap(),
            (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT), stauMs, stauOrt, haenger.c_str(),
-           akkustand::laufzeiten().c_str(), sparsam ? "true" : "false", bilderJeSekunde, erstesBildMs);
+           akkustand::laufzeiten().c_str(), sparsam, last(), bildFehler, letzterBildFehler, bilderJeSekunde, erstesBildMs);
   return t;
 }
 
@@ -1534,6 +1614,7 @@ void loop() {
   wlanSchritt();
   betrete(O_AKKU);
   pruefeAkku();
+  pruefeWlan();
   betrete(O_BEFEHLE);
   steuerSchritt();
   betrete(O_STROM);

@@ -38,6 +38,7 @@ Suche suchstand() {
 }
 
 bool bestaetigt() { return true; }
+int probe() { return -1; }
 
 void schritt() {
   std::string z;

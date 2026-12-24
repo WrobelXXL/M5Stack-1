@@ -318,9 +318,15 @@ size_t ladeBild(const String& kamera, int hoehe, uint8_t* puffer, size_t max,
                 int& code, String& fehler, void (*warten)()) {
   HTTPClient http;
   beginne(http, "/api/" + kamera + "/latest.jpg?h=" + String(hoehe) + "&height=" + String(hoehe) + "&quality=60");
-  http.setTimeout(3000);             // hängt das WLAN, sollen die Tasten trotzdem bald wieder reagieren
+  http.setTimeout(2000);
+  http.setConnectTimeout(2000);
   code = http.GET();
-  if (code != 200) { fehler = codeText(code); http.end(); return 0; }
+  if (code != 200) {
+    fehler = codeText(code);
+    http.end();
+    if (code < 0) trennen();         // die nächste Anfrage bekommt eine frische Verbindung
+    return 0;
+  }
 
   int groesse = http.getSize();   // -1 = unbekannt
   if (groesse > (int)max) {

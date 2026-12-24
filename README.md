@@ -14,6 +14,9 @@ Alle Geräte (M5Stack-1, M5Stack-2 …) bekommen dieses eine Programm. Es läuft
 Kreis voll ist. Frigate nimmt dann nichts mehr auf und erkennt nichts mehr. Ein Druck auf die mittlere
 Taste schaltet alles wieder ein. Startet Frigate neu, sind die Kameras ebenfalls wieder an.
 
+**WLAN-Zeichen oben rechts:** drei Bögen = guter Empfang, zwei = mittel, nur der Punkt = schwach. Rot
+durchgestrichen heißt: kein WLAN, oder Frigate antwortet nicht. Das letzte Bild bleibt solange stehen.
+
 ## Strom sparen
 
 | Zeit ohne Tastendruck | was passiert |
@@ -32,10 +35,12 @@ Einschalten. Die Zeit lässt sich in den Einstellungen auf Seite 2 unter „Auss
 (15 oder 30 Sekunden, 1, 5, 15 Minuten oder Nie) und bleibt gespeichert. Dort steht auch die Version, z. B. `v3`.
 Ein Druck darauf lässt den Raspi sofort nach einem Update suchen, sonst kommt es von selbst.
 
-**Akku:** Der eingebaute hat nur 110 mAh und reicht geschätzt für 30 bis 45 Minuten Kamerabild. Für die
+**Akku:** Der eingebaute hat nur 110 mAh und reicht für etwa 30 bis 40 Minuten Kamerabild. Für die
 Tür daher eine kurze Zeit wählen (15 Sekunden) oder das Gerät dauerhaft an ein USB-Netzteil hängen. Auf Akku
-ist das Display dunkler, das Gerät fragt seltener nach Bildern, und das Funkteil schläft dazwischen.
-Die Prozentanzeige steht für die restliche Laufzeit und wird mit jedem Entladen genauer.
+ist das Display dunkler, das Gerät fragt seltener nach Bildern, und der Prozessor läuft langsamer.
+Der Akku-Chip meldet nur vier grobe Stufen, einen Sensor für Strom oder Spannung gibt es nicht. Die Prozente
+dazwischen rechnet das Gerät aus seinem Verbrauch (Display, Prozessor, WLAN, Ton) und gleicht sie an jeder
+Stufe mit dem Chip ab. Sie stimmen darum auch, wenn das Gerät mal mehr und mal weniger verbraucht.
 
 ## Programm ändern
 

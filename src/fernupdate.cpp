@@ -87,13 +87,23 @@ static void merkeStart() {
   p.end();
 }
 
+static volatile int wlanAbbrueche = 0, wlanGrund = 0;
+
+// Für Messungen am Gerät: 60 s lang eine andere Stromsparstufe (siehe S_... in main.cpp)
+static int probeModus = -1;
+static unsigned long probeSeit = 0;
+int probe() {
+  if (probeModus >= 0 && millis() - probeSeit > 60000) probeModus = -1;
+  return probeModus;
+}
+
 static void version() {
   uint8_t z[16];
   esp_fill_random(z, sizeof z);
   einmal = hex(z, sizeof z);
   server.send(200, "application/json",
     "{\"name\":\"" + zugang.geraetName + "\",\"version\":\"" FIRMWARE_VERSION "\",\"gebaut\":" + FIRMWARE_ZEIT +
-    ",\"bereit\":" + (zugang.updatePasswort.length() ? "true" : "false") + ",\"startgrund\":\"" + startgrund() + "\",\"starts\":\"" + starts + "\",\"laeuft\":" + String(millis() / 1000) +
+    ",\"bereit\":" + (zugang.updatePasswort.length() ? "true" : "false") + ",\"startgrund\":\"" + startgrund() + "\",\"starts\":\"" + starts + "\",\"abbrueche\":\"" + String(wlanAbbrueche) + ", Grund " + String(wlanGrund) + "\",\"laeuft\":" + String(millis() / 1000) +
     (stand == SUCHT && millis() - suchtSeit < 40000 ? ",\"sucht\":true" : "") + diagnose() +
     ",\"einmal\":\"" + einmal + "\"}");
 }
@@ -179,6 +189,15 @@ void begin(void (*a)(int), String (*d)()) {
 #endif
   Serial.printf("Version " FIRMWARE_VERSION ", Startgrund: %s\n", startgrund());
   merkeStart();
+  WiFi.onEvent([](arduino_event_id_t, arduino_event_info_t info) {
+    wlanAbbrueche = wlanAbbrueche + 1;
+    wlanGrund = info.wifi_sta_disconnected.reason;
+  }, ARDUINO_EVENT_WIFI_STA_DISCONNECTED);
+  server.on("/probe", HTTP_GET, [] {
+    probeModus = constrain(server.arg("modus").toInt(), 0, 15);
+    probeSeit = millis();
+    server.send(200, "text/plain", "ok");
+  });
   static const char* kopf[] = { "X-Signatur", "X-Sha256" };
   server.collectHeaders(kopf, 2);
   server.on("/version", HTTP_GET, version);

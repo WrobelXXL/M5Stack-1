@@ -16,5 +16,6 @@ namespace fernupdate {
   void  suche();
   Suche suchstand();                 // Ergebnisse werden genau einmal geliefert
   bool bestaetigt();                 // läuft das Programm stabil? Vorher nicht neu starten
+  int  probe();                      // Messung der Stromsparstufen über /probe?modus=..., -1 = keine
   void schritt();                    // regelmäßig in loop() aufrufen
 }

@@ -12,36 +12,39 @@ static struct {
   int8_t stufe = -1;                             // 4..0 = 100..0 %, auf Akku die tiefste seit dem Laden
   bool laedt = false;
   bool ganz = false;                             // wurde diese Stufe von Anfang an beobachtet?
-  uint32_t dauer = 0;                            // Laufzeit auf dieser Stufe
-  // Laufzeit je Stufe (0, 25, 50, 75, 100 %). Startwerte geschätzt, danach gelernt
-  uint32_t zeit[5] = { MINUTE / 2, 5 * MINUTE, 17 * MINUTE, 12 * MINUTE, 3 * MINUTE / 2 };
+  uint32_t dauer = 0;                            // Verbrauch auf dieser Stufe, in ms bei Last 1
+  // Inhalt je Stufe (0, 25, 50, 75, 100 %) in derselben Einheit, wird gelernt. Startwerte aus einer Messung
+  // von voll bis leer
+  uint32_t zeit[5] = { 30000, 500000, 1080000, 575000, 275000 };
 } z;
-static uint32_t altJeStufe = 0;                  // gelernt von Version 5 und 6, nur zur Fehlersuche
 
 void lade() {
   Preferences p;
   p.begin("akku", false);
   decltype(z) neu;
-  if (p.getBytesLength("stand2") == sizeof neu && p.getBytes("stand2", &neu, sizeof neu) == sizeof neu) z = neu;
-  altJeStufe = p.getUInt("jestufe", 0);
+  auto hole = [&](const char* name) {
+    return p.getBytesLength(name) == sizeof neu && p.getBytes(name, &neu, sizeof neu) == sizeof neu;
+  };
+  if (hole("stand3")) z = neu;
+  else if (hole("stand2")) { memcpy(neu.zeit, z.zeit, sizeof neu.zeit); z = neu; }   // Version 7-9: noch ohne Messung
   p.end();
 }
 
 void sichere() {
   Preferences p;
   p.begin("akku", false);
-  p.putBytes("stand2", &z, sizeof z);
+  p.putBytes("stand3", &z, sizeof z);
   p.end();
 }
 
 String laufzeiten() {
   String t;
   for (int i = 4; i >= 0; i--) t += String((unsigned)(z.zeit[i] / 1000)) + (i ? "/" : "");
-  return t + ", Stufe " + String((int)z.stufe) + " seit " + String((unsigned)(z.dauer / 1000)) +
-         ", alt " + String((unsigned)(altJeStufe / 1000));
+  return t + ", Stufe " + String((int)z.stufe) + " seit " + String((unsigned)(z.dauer / 1000));
 }
 
-int schritt(int gemeldet, bool laedt, bool voll, uint32_t vergangen) {
+int schritt(int gemeldet, bool laedt, bool voll, uint32_t vergangen, float last) {
+  const uint32_t verbraucht = lroundf(vergangen * last);
   static bool erstes = true;
   static uint32_t tieferSeit = 0;
   const bool akku = !laedt && !voll;
@@ -52,20 +55,22 @@ int schritt(int gemeldet, bool laedt, bool voll, uint32_t vergangen) {
   if (akku && !z.laedt && z.stufe >= 0) {
     if (stufe == z.stufe + 1) stufe = z.stufe;
     tieferSeit = stufe < z.stufe ? tieferSeit + vergangen : 0;
-    if (tieferSeit && tieferSeit < PRELLEN) stufe = z.stufe;   // kurzer Einbruch unter Last
+    if (tieferSeit) stufe = tieferSeit < PRELLEN ? z.stufe : z.stufe - 1;   // kurze Einbrüche unter Last, nur eine Stufe je Schritt
   }
   if (stufe != z.stufe || akku == z.laedt) {
     const bool weiter = akku && !z.laedt && stufe == z.stufe - 1;   // normal eine Stufe tiefer
     if (weiter && z.ganz) z.zeit[z.stufe] = constrain((z.zeit[z.stufe] + z.dauer) / 2, MINUTE / 2, 300 * MINUTE);
-    z.ganz = weiter || (akku && z.laedt && stufe == 4 && z.prozent >= 100);   // oder frisch vom vollen Laden
+    // Die letzte Stufe endet mit dem leeren Akku, nicht mit einem Wechsel. Hielt sie länger als gedacht, merken
+    if (!akku && !z.laedt && z.ganz && z.stufe == 1 && z.dauer > z.zeit[1]) z.zeit[1] = (z.zeit[1] + z.dauer) / 2;
+    z.ganz = weiter || (akku && z.laedt && stufe == 4 && z.prozent >= 99);   // oder frisch vom vollen Laden
     z.dauer = 0;
     z.stufe = stufe;
     z.laedt = !akku;
     tieferSeit = 0;
   }
-  if (akku) z.dauer += vergangen;
+  if (akku) z.dauer += verbraucht;
 
-  // Die Stufe grenzt die Prozente ein, je nachdem welchen Anteil an der Laufzeit sie hat
+  // Die Stufe grenzt die Prozente ein, je nachdem welchen Anteil an der Ladung sie hat
   float gesamt = 0, darunter = 0;
   for (int i = 0; i < 5; i++) { gesamt += z.zeit[i]; if (i < stufe) darunter += z.zeit[i]; }
   float unten = 100 * darunter / gesamt, oben = 100 * (darunter + z.zeit[stufe]) / gesamt;
@@ -82,12 +87,14 @@ int schritt(int gemeldet, bool laedt, bool voll, uint32_t vergangen) {
     else if (z.prozent < oben) z.prozent = min(z.prozent + 100.0f * vergangen / LADEN_GESAMT, oben);
   } else {
     if (z.prozent > oben) z.prozent = max(z.prozent - weich, oben);
-    else if (z.prozent > unten) z.prozent = max(z.prozent - 100.0f * vergangen / gesamt, unten);
+    else if (z.prozent > unten) z.prozent = max(z.prozent - 100.0f * verbraucht / gesamt, unten);
   }
 
   static int gespeichert = -1;
+  static uint32_t gesichertBei = 0;
+  if (akku && z.dauer > gesichertBei + MINUTE) gespeichert = -1;   // auch wenn die Anzeige am Anschlag steht
   int anzeige = constrain((int)lroundf(z.prozent), 1, 100);
-  if (anzeige != gespeichert) { gespeichert = anzeige; sichere(); }
+  if (anzeige != gespeichert) { gespeichert = anzeige; gesichertBei = z.dauer; sichere(); }
   return anzeige;
 }
 

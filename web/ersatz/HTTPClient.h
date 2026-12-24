@@ -20,6 +20,7 @@ class HTTPClient {
   int liesKopf();
 public:
   ~HTTPClient() { end(); }
+  void setConnectTimeout(int) {}
   bool begin(WiFiClient& c, const String& host, uint16_t port, const String& pfad, bool https);
   void end();
   void setReuse(bool an) { halten = an; }
