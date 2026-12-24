@@ -1,5 +1,7 @@
 #include "fernupdate.h"
 #include <WiFi.h>
+#include <M5Unified.h>
+#include <Preferences.h>
 #include <WebServer.h>
 #include <Update.h>
 #include <esp_ota_ops.h>
@@ -68,13 +70,29 @@ static const char* startgrund() {
   }
 }
 
+// Die letzten Starts, neuester zuerst, mit Stromquelle. So fallen ungewollte Neustarts auf
+static String starts;
+static void merkeStart() {
+  Preferences p;
+  p.begin("geraet", false);
+  bool kabel = M5.Power.isCharging() == m5::Power_Class::is_charging ||
+               M5.Power.getChargeState() == m5::charge_state_t::full;
+  starts = String(startgrund()) + (kabel ? "/Kabel" : "/Akku");
+  if (p.isKey("starts")) starts += ", " + p.getString("starts");
+  int ende = -1;
+  for (int i = 0; i < 6; i++) if ((ende = starts.indexOf(',', ende + 1)) < 0) break;
+  if (ende > 0) starts = starts.substring(0, ende);
+  p.putString("starts", starts);
+  p.end();
+}
+
 static void version() {
   uint8_t z[16];
   esp_fill_random(z, sizeof z);
   einmal = hex(z, sizeof z);
   server.send(200, "application/json",
     "{\"name\":\"" + zugang.geraetName + "\",\"version\":\"" FIRMWARE_VERSION "\",\"gebaut\":" + FIRMWARE_ZEIT +
-    ",\"bereit\":" + (zugang.updatePasswort.length() ? "true" : "false") + ",\"startgrund\":\"" + startgrund() + "\",\"laeuft\":" + String(millis() / 1000) +
+    ",\"bereit\":" + (zugang.updatePasswort.length() ? "true" : "false") + ",\"startgrund\":\"" + startgrund() + "\",\"starts\":\"" + starts + "\",\"laeuft\":" + String(millis() / 1000) +
     (stand == SUCHT && millis() - suchtSeit < 40000 ? ",\"sucht\":true" : "") + diagnose() +
     ",\"einmal\":\"" + einmal + "\"}");
 }
@@ -159,6 +177,7 @@ void begin(void (*a)(int), String (*d)()) {
   zugang.updatePasswort = TEST_PASSWORT;   // nur in der Testversion, wird nicht gespeichert
 #endif
   Serial.printf("Version " FIRMWARE_VERSION ", Startgrund: %s\n", startgrund());
+  merkeStart();
   static const char* kopf[] = { "X-Signatur", "X-Sha256" };
   server.collectHeaders(kopf, 2);
   server.on("/version", HTTP_GET, version);

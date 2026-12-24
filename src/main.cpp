@@ -1470,8 +1470,9 @@ void setup() {
   auto cfg = M5.config();
   cfg.serial_baudrate = 115200;
   M5.begin(cfg);
-  // Akku-Chip soll den Ausgang immer anlassen: beim Abziehen von USB und bei wenig Last (Display aus)
-  M5.Power.Ip5306.setPowerBoostKeepOn(true);
+  // "Ausgang immer an" muss aus sein, sonst schaltet ein Doppelklick auf den roten Knopf das Gerät nicht aus.
+  // Der Chip merkt sich die Einstellung über Neustarts hinweg, darum hier ausdrücklich
+  M5.Power.Ip5306.setPowerBoostKeepOn(false);
   M5.Power.Ip5306.setChargeCurrent(LADESTROM_MA, nullptr);
   M5.Display.setBrightness(0);
   const esp_timer_create_args_t uhr = { .callback = blendeSchritt, .name = "helligkeit" };

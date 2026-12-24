@@ -22,6 +22,10 @@ Taste schaltet alles wieder ein. Startet Frigate neu, sind die Kameras ebenfalls
 | 10 Sekunden später, auf Akku | Gerät schaltet sich ganz aus. Einschalten mit dem roten Knopf |
 | 10 Sekunden später, am USB-Kabel | nur das Display geht aus, jede Taste weckt es |
 
+**Roter Knopf:** einmal drücken schaltet ein, zweimal kurz hintereinander schaltet aus (nur ohne USB-Kabel).
+Läuft das Gerät schon, startet ein einzelner oder langer Druck es nur neu. Auch beim Abziehen des Kabels kann es
+neu starten, weil der Akku-Chip kurz braucht, um auf Akku umzuschalten.
+
 Der erste Tastendruck macht nur das Display wieder hell. Ist der Ton an, bleibt das Gerät auch auf Akku
 an und spielt bei dunklem Display weiter. Ausgeschaltet kommen keine Updates an, sie folgen nach dem
 Einschalten. Die Zeit lässt sich in den Einstellungen auf Seite 2 unter „Ausschalten“ ändern
