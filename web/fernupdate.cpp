@@ -42,7 +42,7 @@ bool bestaetigt() { return true; }
 void schritt() {
   std::string z;
   while (bruecke::nachricht(z)) {
-    if (z[0] == 'R' && stand == SUCHT) stand = z == "Raktuell" ? AKTUELL : FEHLGESCHLAGEN;
+    if (z[0] == 'R' && stand == SUCHT) stand = z == "Raktuell" ? AKTUELL : z == "Rbaut" ? WIRD_GEBAUT : FEHLGESCHLAGEN;
     if (z[0] == 'U') { stand = NICHTS; anzeige(atoi(z.c_str() + 1)); }
   }
 }

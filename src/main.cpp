@@ -1393,6 +1393,7 @@ void sucheSchritt() {
   if (s == fernupdate::SUCHT) return;
   suchtUpdate = false;
   if (s == fernupdate::AKTUELL) toast(fernupdate::versionKurz() + " ist aktuell", false);
+  else if (s == fernupdate::WIRD_GEBAUT) toast("Update kommt in ein paar Minuten", false);
   else toast(s == fernupdate::KEINE_ANTWORT ? "Raspi antwortet nicht" : "Suche hat nicht geklappt", true);
 }
 

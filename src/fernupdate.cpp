@@ -54,7 +54,8 @@ Suche suchstand() {
 
 // Antwort des Verteilers auf eine Suche. Ändert nur die Anzeige, darum ohne Passwort
 static void ergebnis() {
-  if (stand == SUCHT) stand = server.arg("ergebnis") == "aktuell" ? AKTUELL : FEHLGESCHLAGEN;
+  String e = server.arg("ergebnis");
+  if (stand == SUCHT) stand = e == "aktuell" ? AKTUELL : e == "baut" ? WIRD_GEBAUT : FEHLGESCHLAGEN;
   server.send(200, "text/plain", "ok");
 }
 

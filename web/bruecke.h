@@ -14,7 +14,7 @@
 // Herein (stdin), eine Zeile je Nachricht:
 //   "A1" / "A0" Taste A gedrückt / losgelassen, genauso B und C
 //   "U<Prozent>" Update wird geladen, "U-1" = abgebrochen
-//   "R<Ergebnis>" Antwort auf 'S': "aktuell" oder "fehler"
+//   "R<Ergebnis>" Antwort auf 'S': "aktuell", "baut" (neue Version wird gerade gebaut) oder "fehler"
 namespace bruecke {
   void sende(char art, const void* kopf, size_t kopfLaenge, const void* daten = nullptr, size_t laenge = 0);
   bool nachricht(std::string& zeile);  // nächste Nachricht außer Tasten

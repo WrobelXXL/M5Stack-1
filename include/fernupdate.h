@@ -12,7 +12,7 @@ namespace fernupdate {
   String versionKurz();              // "v3" = drittes Programm von GitHub, "Test" = per USB aufgespielt
   // Suche von Hand: /version meldet dem Verteiler auf dem Raspi, dass er sofort nachsehen soll.
   // Er spielt das Update dann auf oder antwortet über /stand
-  enum Suche { NICHTS, SUCHT, AKTUELL, FEHLGESCHLAGEN, KEINE_ANTWORT };
+  enum Suche { NICHTS, SUCHT, AKTUELL, WIRD_GEBAUT, FEHLGESCHLAGEN, KEINE_ANTWORT };
   void  suche();
   Suche suchstand();                 // Ergebnisse werden genau einmal geliefert
   bool bestaetigt();                 // läuft das Programm stabil? Vorher nicht neu starten
