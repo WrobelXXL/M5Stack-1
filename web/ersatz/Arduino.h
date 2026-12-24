@@ -109,7 +109,6 @@ struct SerialKlasse : Stream {                         // Meldungen gehen ins Lo
   int read() override { return -1; }
 };
 extern SerialKlasse Serial;
-inline bool setCpuFrequencyMhz(uint32_t) { return true; }
 
 // ---------- Chip ----------
 

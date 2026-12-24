@@ -832,7 +832,7 @@ void pruefeWlan() {
 // den Rest gleicht akku.cpp am Akku-Chip ab. 98 mA = Zustand bei der Messung (Version 9, Kamerabild auf Akku)
 bool sparsam = false;                // siehe sparSchritt()
 float last() {
-  return ((sparsam ? 45 : 95) + 45 + hell * 40 / 255 + (tonAn ? 5 + 24 * lautstaerke * lautstaerke / 10000 : 0) + 10) / 98;
+  return ((sparsam ? 45 : 95) + 45 + hell * 40 / 255 + (tonAn ? 5 + 24 * lautstaerke * lautstaerke / 10000 : 0) + 10) / 98.0f;
 }
 
 void pruefeAkku() {
