@@ -15,6 +15,7 @@
 #include <thread>
 #include <vector>
 #include "bruecke.h"
+#include "ui.h"
 
 SerialKlasse Serial;
 EspKlasse ESP;
@@ -73,7 +74,40 @@ bool nachricht(std::string& zeile) {
 
 // ---------- Bildschirm ----------
 
-static const int BREITE = 320, HOEHE = 240;
+static const int BREITE = 320 * FEIN, HOEHE = 240 * FEIN;
+static const uint16_t LOCH = 0xF81F;                // durchsichtig, siehe bruecke.h
+static const uint16_t LOCH_PUFFER = __builtin_bswap16(LOCH);
+
+static struct { std::vector<uint8_t> jpg; int x, y, b, h; float skala; } foto;
+
+bool Anzeige::drawJpg(const uint8_t* d, uint32_t n, int x, int y, int b, int h, int, int, float sx, float, textdatum_t) {
+  foto = { std::vector<uint8_t>(d, d + n), x, y, b, h, sx };
+  uint16_t kopf[4] = { (uint16_t)x, (uint16_t)y, (uint16_t)b, (uint16_t)h };
+  bruecke::sende('J', kopf, 8, d, n);
+  fillRect(x, y, b, h, LOCH);
+  return true;
+}
+
+// Wer etwas halb durchsichtig über das Foto malen will, liest es vorher aus: dann hier doch entpacken
+void Anzeige::readRect(int x, int y, int b, int h, uint16_t* ziel) {
+  auto* puffer = (uint16_t*)getBuffer();
+  M5Canvas bild;
+  bool da = false;
+  for (int py = max(y, 0); py < min(y + h, HOEHE); py++)
+    for (int px = max(x, 0); px < min(x + b, BREITE); px++) {
+      uint16_t& p = puffer[py * BREITE + px];
+      int fx = px - foto.x, fy = py - foto.y;
+      if (p != LOCH_PUFFER || fx < 0 || fy < 0 || fx >= foto.b || fy >= foto.h) continue;
+      if (!da) {
+        da = true;
+        bild.setColorDepth(16);
+        if (!bild.createSprite(foto.b, foto.h)) return;
+        bild.drawJpg(foto.jpg.data(), foto.jpg.size(), 0, 0, foto.b, foto.h, 0, 0, foto.skala, foto.skala, middle_center);
+      }
+      p = ((const uint16_t*)bild.getBuffer())[fy * foto.b + fx];
+    }
+  M5Canvas::readRect(x, y, b, h, ziel);
+}
 
 // Schickt den Ausschnitt, der sich seit dem letzten Mal geändert hat (höchstens 60-mal je Sekunde)
 static void schickeBild() {

@@ -1,6 +1,12 @@
 #pragma once
 #include <M5Unified.h>
 
+// So viele echte Pixel hat ein Pixel in Breite und Höhe. Am Gerät 1, die Web-Version zeichnet dreifach fein.
+// Alle Maße im Programm bleiben 320 x 240, nur wer direkt auf M5.Display malt, muss damit malnehmen
+#ifndef FEIN
+#define FEIN 1
+#endif
+
 // Kleine Zeichenschicht: alles wird erst im Speicher gemalt und dann
 // streifenweise aufs Display geschoben. Dadurch flackert nichts, und
 // Kanten, Icons und Schrift sind geglättet.
@@ -25,8 +31,10 @@ namespace ui {
   bool begin();
   // Malt den Bereich neu. maler() zeichnet mit den Funktionen unten in Display-Koordinaten.
   void male(int x, int y, int b, int h, uint16_t hintergrund, void (*maler)());
-  // Wie male(), aber auf ein vorher ausgelesenes Stück Display (b*h Pixel) statt auf eine Farbe
+  // Wie male(), aber auf ein vorher ausgelesenes Stück Display (b*h Pixel, je FEIN*FEIN) statt auf eine Farbe
   void maleAuf(int x, int y, int b, int h, const uint16_t* bild, void (*maler)());
+
+  void flaeche(int x, int y, int b, int h, uint16_t farbe);   // sofort aufs Display
 
   void rund(float x, float y, float b, float h, float radius, uint16_t farbe);
   void kreis(float mx, float my, float radius, uint16_t farbe);

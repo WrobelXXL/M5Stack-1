@@ -12,6 +12,9 @@ struct M5Canvas : lgfx::LGFX_Sprite { using lgfx::LGFX_Sprite::LGFX_Sprite; };
 
 struct Anzeige : M5Canvas {            // Display = Bildpuffer; was sich ändert, wird verschickt
   void setBrightness(uint8_t h);
+  // Fotos gehen unverändert an den Browser, im Bildpuffer bleibt an der Stelle ein Loch (siehe bruecke.h)
+  bool drawJpg(const uint8_t* d, uint32_t n, int x, int y, int b, int h, int, int, float sx, float sy, textdatum_t);
+  void readRect(int x, int y, int b, int h, uint16_t* ziel);
   void sleep() {}
   void wakeup() {}
 };

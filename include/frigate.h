@@ -11,6 +11,7 @@ namespace frigate {
     String name;
     String ip;          // Adresse der Kamera selbst, "" = unbekannt
     String tonStream;   // Stream-Name in go2rtc, "" = kein Ton möglich
+    int hoehe = 0;      // Bildhöhe in Frigate, nur in der Web-Version bekannt
     bool an = true;     // false = in Frigate abgeschaltet (keine Aufnahme, keine Erkennung)
   };
   bool eingerichtet();                       // Benutzer + Passwort eingetragen?

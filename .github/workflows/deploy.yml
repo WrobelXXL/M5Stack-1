@@ -89,7 +89,7 @@ jobs:
         run: |
           TAG="v${GITHUB_RUN_NUMBER}"
           summe() { sha256sum "$1" | cut -d' ' -f1; }
-          printf '{"version":"%s","tag":"%s","gebaut":%s,"sha256":"%s","web":{"arm64":"%s","amd64":"%s"}}\n' \
+          printf '{"version":"%s","tag":"%s","gebaut":%s,"sha256":"%s","webfein":{"arm64":"%s","amd64":"%s"}}\n' \
             "$VERSION" "$TAG" "$GEBAUT" "$(summe firmware.bin)" \
             "$(summe m5stack-web-arm64)" "$(summe m5stack-web-amd64)" > version.json
           cat version.json

@@ -1,4 +1,5 @@
 #include "frigate.h"
+#include "ui.h"
 #include "zugang.h"
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
@@ -222,6 +223,7 @@ int ladeKameras(std::vector<Kamera>& kameras, String& fehler) {
   filter["cameras"]["*"]["enabled"] = true;
   filter["cameras"]["*"]["enabled_in_config"] = true;
   filter["cameras"]["*"]["ffmpeg"]["inputs"][0]["path"] = true;
+  if (FEIN > 1) filter["cameras"]["*"]["detect"]["height"] = true;
   filter["go2rtc"]["streams"] = true;
   JsonDocument doc;
   DeserializationError err = deserializeJson(doc, http.getStream(),
@@ -237,6 +239,7 @@ int ladeKameras(std::vector<Kamera>& kameras, String& fehler) {
     Kamera k;
     k.an = an;
     k.name = p.key().c_str();
+    k.hoehe = p.value()["detect"]["height"] | 0;
     // Letzter Eingang = kleiner Stream. Zeigt er auf go2rtc (127.0.0.1), steht dort die Kamera-IP
     JsonArray eingaenge = p.value()["ffmpeg"]["inputs"].as<JsonArray>();
     if (eingaenge.size()) {
@@ -317,7 +320,7 @@ int schalteKameras(const std::vector<Kamera>& kameras, bool an, String& fehler) 
 size_t ladeBild(const String& kamera, int hoehe, uint8_t* puffer, size_t max,
                 int& code, String& fehler, void (*warten)()) {
   HTTPClient http;
-  beginne(http, "/api/" + kamera + "/latest.jpg?h=" + String(hoehe) + "&height=" + String(hoehe) + "&quality=60");
+  beginne(http, "/api/" + kamera + "/latest.jpg?h=" + String(hoehe) + "&height=" + String(hoehe) + (FEIN > 1 ? "&quality=85" : "&quality=60"));
   http.setTimeout(2000);
   http.setConnectTimeout(2000);
   code = http.GET();

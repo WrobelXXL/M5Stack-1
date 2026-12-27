@@ -2,7 +2,7 @@
 
 namespace ui {
 
-static const int STREIFEN_H = 10;   // 6 KB; mehr fehlt der Verbindung zur Kamera
+static const int STREIFEN_H = 10 * FEIN;   // 6 KB; mehr fehlt der Verbindung zur Kamera
 static M5Canvas streifen(&M5.Display);
 static uint16_t* puffer = nullptr;        // Farben liegen byteweise vertauscht im Speicher
 static int obenY = 0;                     // Display-Zeile der ersten Streifenzeile
@@ -35,6 +35,7 @@ bool begin() {
 
 static void maleBereich(int x, int y, int b, int h, uint16_t hintergrund, const uint16_t* bild, void (*maler)()) {
   if (!puffer) return;
+  x *= FEIN; y *= FEIN; b *= FEIN; h *= FEIN;
   x0 = max(x, 0); x1 = min(x + b, (int)M5.Display.width());
   int ende = min(y + h, (int)M5.Display.height());
   M5.Display.startWrite();
@@ -63,7 +64,12 @@ void maleAuf(int x, int y, int b, int h, const uint16_t* bild, void (*maler)()) 
   maleBereich(x, y, b, h, 0, bild, maler);
 }
 
+void flaeche(int x, int y, int b, int h, uint16_t farbe) {
+  M5.Display.fillRect(x * FEIN, y * FEIN, b * FEIN, h * FEIN, farbe);
+}
+
 void rund(float x, float y, float b, float h, float r, uint16_t farbe) {
+  if (FEIN > 1) { x *= FEIN; y *= FEIN; b *= FEIN; h *= FEIN; r *= FEIN; }
   r = min(r, min(b, h) / 2);
   int ya = max((int)floorf(y), y0), yb = min((int)ceilf(y + h), y1);
   int xa = max((int)floorf(x), x0), xb = min((int)ceilf(x + b), x1);
@@ -82,6 +88,7 @@ void kreis(float mx, float my, float r, uint16_t farbe) { rund(mx - r, my - r, 2
 
 void ring(float mx, float my, float r, float breite, float start, float laenge, uint16_t farbe, float deckkraft) {
   if (r < 1 || breite <= 0 || laenge <= 0) return;
+  if (FEIN > 1) { mx *= FEIN; my *= FEIN; r *= FEIN; breite *= FEIN; }
   const int voll = deckkraft * 255;
   const float halb = min(breite / 2, r), mitte = r - halb, innen = r - 2 * halb;
   const bool ganz = laenge >= 0.999f;
@@ -119,7 +126,7 @@ static void maske(const uint8_t* d, int b, int h, int x, int y, uint16_t farbe, 
 }
 
 void symbol(const Symbol& s, int mx, int my, uint16_t farbe, float deckkraft) {
-  maske(s.deckkraft, s.b, s.h, mx - s.b / 2, my - s.h / 2, farbe, constrain(deckkraft, 0.0f, 1.0f) * 256);
+  maske(s.deckkraft, s.b, s.h, mx * FEIN - s.b / 2, my * FEIN - s.h / 2, farbe, constrain(deckkraft, 0.0f, 1.0f) * 256);
 }
 
 // Nächstes Zeichen aus UTF-8 lesen (reicht für alle Zeichen der Schrift)
@@ -138,16 +145,19 @@ static const Glyphe* finde(const Schrift& s, uint16_t z) {
   return &s.glyphen['?' - 32];
 }
 
-int textBreite(const Schrift& s, const String& t) {
+static int breiteFein(const Schrift& s, const String& t) {
   int b = 0;
   for (const char* p = t.c_str(); *p; ) b += finde(s, naechstes(p))->vorschub;
   return b;
 }
 
+int textBreite(const Schrift& s, const String& t) { return (breiteFein(s, t) + FEIN / 2) / FEIN; }
+
 void text(const Schrift& s, const String& t, int x, int my, uint16_t farbe, Ausrichtung a) {
-  int grundlinie = my + (s.versalhoehe + 1) / 2;
-  if (grundlinie + 8 < y0 || grundlinie - 24 > y1) return;
-  if (a != LINKS) x -= a == MITTE ? textBreite(s, t) / 2 : textBreite(s, t);
+  x *= FEIN;
+  int grundlinie = my * FEIN + (s.versalhoehe + 1) / 2;
+  if (grundlinie + 8 * FEIN < y0 || grundlinie - 24 * FEIN > y1) return;
+  if (a != LINKS) x -= a == MITTE ? breiteFein(s, t) / 2 : breiteFein(s, t);
   for (const char* p = t.c_str(); *p; ) {
     const Glyphe* g = finde(s, naechstes(p));
     maske(s.deckkraft + g->start, g->b, g->h, x + g->dx, grundlinie + g->dy, farbe);

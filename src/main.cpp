@@ -43,9 +43,9 @@ constexpr uint16_t F_TON         = ui::rgb(0x34D399);
 constexpr uint16_t F_ALARM       = ui::rgb(0xFF5A5F);
 
 const int BILD_Y = 28, BILD_H = 180, FUSS_Y = 208;
-const unsigned long BILD_ABSTAND_MS = 30;   // Pause zwischen zwei Abfragen
+const unsigned long BILD_ABSTAND_MS = FEIN > 1 ? 100 : 30;   // Pause zwischen zwei Abfragen, im Web sind die Bilder groß
 const unsigned long BILD_ABSTAND_AKKU_MS = 170;   // auf Akku: die Kameras liefern ohnehin nur 4-5 neue Bilder/s
-const size_t JPG_MAX = 32 * 1024, JPG_MIN = 12 * 1024;   // Bildpuffer; ein Bild hat etwa 5 KB
+const size_t JPG_MAX = FEIN > 1 ? 512 * 1024 : 32 * 1024, JPG_MIN = 12 * 1024;   // Bildpuffer; ein Bild hat etwa 5 KB
 const unsigned long HALTEN_MS = 2000;       // Mitte so lange halten: alle Kameras aus
 const int AUS_SEKUNDEN[] = { 15, 30, 60, 300, 900, 0 };   // zur Wahl: so lange ohne Tastendruck, dann abdunkeln. 0 = nie
 const unsigned long AUS_NACH_MS = 10000;         // danach noch so lange: auf Akku ganz aus, am Kabel nur das Display
@@ -259,6 +259,7 @@ enum NetzArt { N_VERBINDEN, N_BILD, N_ABGLEICH };
 struct {
   NetzArt art;
   String kamera;                     // N_BILD
+  int hoehe = BILD_H;
   uint32_t nr = 0;                   // für welche Anzeige das Bild gedacht ist
   bool anmelden = false, listeHolen = false, beimAnmelden = false;   // N_VERBINDEN
   int code = 0;
@@ -284,7 +285,7 @@ void netzTask(void*) {
     netz.fehler = "";
     netz.code = 200;
     if (netz.art == N_BILD) {
-      netz.laenge = frigate::ladeBild(netz.kamera, BILD_H, jpgPuffer, jpgGroesse, netz.code, netz.fehler, nullptr);
+      netz.laenge = frigate::ladeBild(netz.kamera, netz.hoehe, jpgPuffer, jpgGroesse, netz.code, netz.fehler, nullptr);
     } else if (netz.art == N_ABGLEICH) {
       netz.code = frigate::ladeKameras(netz.liste, netz.fehler);
     } else {
@@ -1058,10 +1059,10 @@ bool mitteGedrueckt() {
 bool haltekreis() {
   const int x = KREIS_X - KREIS_FELD / 2, y = KREIS_Y - KREIS_FELD / 2;
   // Das Bild unter dem Kreis merken, damit er sauber darüber liegt und spurlos verschwindet
-  const size_t noetig = KREIS_FELD * KREIS_FELD * 2;
+  const size_t noetig = KREIS_FELD * KREIS_FELD * 2 * FEIN * FEIN;
   uint16_t* eigen = (uint16_t*)malloc(noetig);
   uint16_t* bild = eigen ? eigen : netzFrei() && jpgPuffer && jpgGroesse >= noetig ? (uint16_t*)jpgPuffer : nullptr;
-  if (bild) M5.Display.readRect(x, y, KREIS_FELD, KREIS_FELD, bild);
+  if (bild) M5.Display.readRect(x * FEIN, y * FEIN, KREIS_FELD * FEIN, KREIS_FELD * FEIN, bild);
   kreisOffen = kreisVoll = 0;
   halteHinweis = true;
   toastText = "";
@@ -1131,15 +1132,15 @@ void oeffneAus(AusPhase p) {
   ausGruen = ausDrehung = 0;
   zeichneKameraKopf();
   if (p == GEHT_AUS) {                   // schwarze Blende von der Mitte nach außen
-    M5.Display.setClipRect(0, BILD_Y, 320, BILD_H);
+    M5.Display.setClipRect(0, BILD_Y * FEIN, 320 * FEIN, BILD_H * FEIN);
     for (int r = 50; r < 192; r += 6) {
-      M5.Display.fillArc(KREIS_X, KREIS_Y, r - 1, r + 6, 0, 360, F_HINTERGRUND);
+      M5.Display.fillArc(KREIS_X * FEIN, KREIS_Y * FEIN, (r - 1) * FEIN, (r + 6) * FEIN, 0, 360, F_HINTERGRUND);
       delay(6);
     }
     M5.Display.clearClipRect();
     kameraWunsch = 0;
   } else {
-    M5.Display.fillRect(0, BILD_Y, 320, BILD_H, F_HINTERGRUND);
+    ui::flaeche(0, BILD_Y, 320, BILD_H, F_HINTERGRUND);
   }
   setzePhase(p);
   Serial.println("Ansicht: Kameras aus");
@@ -1225,7 +1226,12 @@ void starteNetz(NetzArt art) {
   if (!netzFrei() || (beschaeftigt && auftrag.befehl == B_KAMERAS)) return;
   netz.art = art;
   netz.liste.clear();
-  if (art == N_BILD) { netz.kamera = kamera().name; netz.nr = bildNr; }
+  if (art == N_BILD) {
+    netz.kamera = kamera().name;
+    netz.nr = bildNr;
+    // Der Browser zeigt mehr als das Display: dort so scharf, wie Frigate das Bild hat
+    if (FEIN > 1) netz.hoehe = constrain(kamera().hoehe ? kamera().hoehe : 720, BILD_H, 720);
+  }
   if (art == N_VERBINDEN) { netz.anmelden = !angemeldet; netz.listeHolen = !kamerasGeladen; }
   netzOffen = true;
   netzSeit = max(1UL, millis());
@@ -1329,7 +1335,7 @@ void bildErgebnis() {
     startLive = true;
     if (!erstesBildMs) erstesBildMs = millis();
     bool seiteWeg = seite.titel.length();
-    if (seiteWeg) { seite.titel = ""; M5.Display.fillRect(0, BILD_Y, 320, BILD_H, F_HINTERGRUND); }
+    if (seiteWeg) { seite.titel = ""; ui::flaeche(0, BILD_Y, 320, BILD_H, F_HINTERGRUND); }
     if (kopfFehler.length()) { kopfFehler = ""; zeichneKameraKopf(); }
     if (erstes || seiteWeg || summe != alteSumme) {   // gleiche Bilder nicht doppelt zeichnen
       alteSumme = summe;
@@ -1338,8 +1344,8 @@ void bildErgebnis() {
       int bw, bh;
       jpegMasse(jpgPuffer, laenge, bw, bh);
       float skala = 1.0f;            // zu große Bilder verkleinern
-      if (bw > 0 && bh > 0) skala = min(1.0f, min(320.0f / bw, (float)BILD_H / bh));
-      M5.Display.drawJpg(jpgPuffer, laenge, 0, BILD_Y, 320, BILD_H, 0, 0, skala, skala, middle_center);
+      if (bw > 0 && bh > 0) skala = min(FEIN > 1 ? 9.0f : 1.0f, min(320.0f * FEIN / bw, (float)BILD_H * FEIN / bh));
+      M5.Display.drawJpg(jpgPuffer, laenge, 0, BILD_Y * FEIN, 320 * FEIN, BILD_H * FEIN, 0, 0, skala, skala, middle_center);
     }
     if (millis() - letzteAenderung > 6000) gleicheAb();   // steht das Bild, weil die Kamera aus ist?
     if (ansicht != KAMERA) return;
@@ -1376,7 +1382,7 @@ void kameraSchritt() {
       int n = kameras.size();
       kameraIndex = (kameraIndex + (tasteC ? 1 : -1) + n) % n;
       kopfFehler = "";
-      M5.Display.fillRect(0, BILD_Y, 320, BILD_H, F_HINTERGRUND);
+      ui::flaeche(0, BILD_Y, 320, BILD_H, F_HINTERGRUND);
       zeichneKameraKopf();
       letztesBild = 0;
       bildNr++;                      // ein noch ladendes Bild der alten Kamera verwerfen
